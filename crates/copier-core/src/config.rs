@@ -30,7 +30,8 @@ impl Environment {
 
 impl fmt::Display for Environment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+        // `pad` (not `write_str`) so width/alignment like `{:<6}` work.
+        f.pad(match self {
             Environment::Live => "live",
             Environment::Demo => "demo",
         })
@@ -134,6 +135,11 @@ mod tests {
         ]))
         .unwrap_err();
         assert!(err.to_string().contains(ENV_REDIRECT_URI));
+    }
+
+    #[test]
+    fn environment_display_respects_width() {
+        assert_eq!(format!("[{:<6}]", Environment::Demo), "[demo  ]");
     }
 
     #[test]

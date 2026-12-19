@@ -242,7 +242,11 @@ async fn reader_task<S>(
         }
     };
 
-    tracing::info!("cTrader connection ended: {reason}");
+    if shutdown.is_cancelled() {
+        tracing::debug!("cTrader connection ended: {reason}");
+    } else {
+        tracing::info!("cTrader connection ended: {reason}");
+    }
     shutdown.cancel();
     // Dropping the waiters wakes pending requests with ConnectionClosed.
     pending.lock().unwrap().clear();
