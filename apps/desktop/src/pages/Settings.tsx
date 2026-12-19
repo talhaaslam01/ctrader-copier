@@ -1,0 +1,243 @@
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Code,
+  Group,
+  Loader,
+  Modal,
+  PasswordInput,
+  SegmentedControl,
+  Stack,
+  Text,
+  TextInput,
+  Title,
+  useMantineColorScheme,
+} from '@mantine/core';
+import { useForm } from '@mantine/form';
+import { notifications } from '@mantine/notifications';
+import { IconCheck, IconInfoCircle, IconKey, IconLogin, IconLogout } from '@tabler/icons-react';
+import { useState } from 'react';
+import { errorMessage } from '../api/backend';
+import type { CredentialsInfo } from '../api/types';
+import { PageHeader } from '../components/PageHeader';
+import { useCopier } from '../state/CopierContext';
+
+function CredentialsCard({ info, onSaved }: { info: CredentialsInfo; onSaved(): void }) {
+  const { backend } = useCopier();
+  const fromEnv = info.source === 'env';
+  const form = useForm({
+    initialValues: { clientId: info.clientId, clientSecret: '', redirectUri: info.redirectUri || 'http://127.0.0.1:5899/callback' },
+    validate: {
+      clientId: (v) => (v.trim() ? null : 'Required'),
+      clientSecret: (v) => (v.trim() || info.hasSecret ? null : 'Required'),
+      redirectUri: (v) => {
+        try {
+          new URL(v.trim());
+          return null;
+        } catch {
+          return 'Enter a full URL, e.g. http://127.0.0.1:5899/callback';
+        }
+      },
+    },
+  });
+
+  const save = form.onSubmit(async (v) => {
+    try {
+      await backend.saveCredentials({ clientId: v.clientId, clientSecret: v.clientSecret.trim() || null, redirectUri: v.redirectUri });
+      form.setFieldValue('clientSecret', '');
+      form.resetDirty();
+      notifications.show({ color: 'teal', title: 'Credentials saved', message: 'Now sign in with your cTrader ID.' });
+      onSaved();
+    } catch (e) {
+      notifications.show({ color: 'red', title: 'Could not save', message: errorMessage(e) });
+    }
+  });
+
+  return (
+    <Card>
+      <Group justify="space-between" mb={4}>
+        <Title order={4}>Open API application</Title>
+        {info.source !== 'none' && <Badge color="teal" leftSection={<IconCheck size={12} />}>Configured</Badge>}
+      </Group>
+      <Text size="sm" c="dimmed" mb="md">
+        From your app at openapi.ctrader.com. The redirect URI must match one registered there exactly.
+      </Text>
+      {fromEnv && (
+        <Alert color="blue" variant="light" icon={<IconInfoCircle />} mb="md">
+          These come from environment variables / <Code>.env</Code>, which take priority. Edit them there.
+        </Alert>
+      )}
+      <form onSubmit={save}>
+        <Stack gap="sm" maw={560}>
+          <TextInput label="Client ID" disabled={fromEnv} {...form.getInputProps('clientId')} />
+          <PasswordInput
+            label="Client secret"
+            disabled={fromEnv}
+            placeholder={info.hasSecret ? 'Saved — leave empty to keep it' : ''}
+            {...form.getInputProps('clientSecret')}
+          />
+          <TextInput
+            label="Redirect URI"
+            description="A local address (like http://127.0.0.1:5899/callback) lets sign-in finish automatically."
+            disabled={fromEnv}
+            {...form.getInputProps('redirectUri')}
+          />
+          {!fromEnv && (
+            <Group>
+              <Button type="submit" leftSection={<IconKey size={16} />} disabled={!form.isDirty()}>
+                Save credentials
+              </Button>
+            </Group>
+          )}
+        </Stack>
+      </form>
+    </Card>
+  );
+}
+
+function SignInCard({ signedIn, canSignIn, onChanged }: { signedIn: boolean; canSignIn: boolean; onChanged(): void }) {
+  const { backend, status, refreshAccounts } = useCopier();
+  const [waiting, setWaiting] = useState(false);
+  const [pasted, setPasted] = useState('');
+  const [pasteError, setPasteError] = useState<string | null>(null);
+
+  const signIn = async () => {
+    setWaiting(true);
+    setPasted('');
+    setPasteError(null);
+    try {
+      const n = await backend.signIn();
+      notifications.show({ color: 'teal', title: 'Signed in', message: `Access granted to ${n} account${n === 1 ? '' : 's'}.` });
+      onChanged();
+      void refreshAccounts();
+    } catch (e) {
+      const msg = errorMessage(e);
+      if (!msg.includes('cancelled')) notifications.show({ color: 'red', title: 'Sign-in failed', message: msg });
+    } finally {
+      setWaiting(false);
+    }
+  };
+
+  const submitPasted = async () => {
+    try {
+      await backend.submitSignInUrl(pasted.trim());
+    } catch (e) {
+      setPasteError(errorMessage(e));
+    }
+  };
+
+  const signOut = async () => {
+    try {
+      await backend.signOut();
+      onChanged();
+    } catch (e) {
+      notifications.show({ color: 'red', title: 'Could not sign out', message: errorMessage(e) });
+    }
+  };
+
+  return (
+    <Card>
+      <Group justify="space-between" mb={4}>
+        <Title order={4}>cTrader account</Title>
+        {signedIn ? <Badge color="teal" leftSection={<IconCheck size={12} />}>Signed in</Badge> : <Badge color="gray">Not signed in</Badge>}
+      </Group>
+      <Text size="sm" c="dimmed" mb="md">
+        Sign in with your cTrader ID and grant access to every FTMO account you want to copy between. If you add a new account later, sign in again to
+        grant access to it.
+      </Text>
+      <Group>
+        <Button leftSection={<IconLogin size={16} />} onClick={signIn} disabled={!canSignIn}>
+          {signedIn ? 'Sign in again' : 'Sign in with cTrader'}
+        </Button>
+        {signedIn && (
+          <Button variant="default" leftSection={<IconLogout size={16} />} onClick={signOut} disabled={status.state !== 'stopped'}>
+            Sign out
+          </Button>
+        )}
+      </Group>
+      {!canSignIn && (
+        <Text size="sm" c="dimmed" mt="xs">
+          Save the Open API credentials first.
+        </Text>
+      )}
+
+      <Modal opened={waiting} onClose={() => void backend.cancelSignIn()} title={<Text fw={700}>Sign in with cTrader</Text>} centered size="lg">
+        <Stack>
+          <Group gap="sm">
+            <Loader size="sm" />
+            <Text>Finish signing in in your browser…</Text>
+          </Group>
+          <Text size="sm" c="dimmed">
+            If the browser shows an error page after you allow access, copy the full address from its address bar and paste it here.
+          </Text>
+          <TextInput
+            placeholder="https://…?code=…"
+            value={pasted}
+            onChange={(e) => {
+              setPasted(e.currentTarget.value);
+              setPasteError(null);
+            }}
+            error={pasteError}
+          />
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => void backend.cancelSignIn()}>
+              Cancel
+            </Button>
+            <Button onClick={submitPasted} disabled={!pasted.trim()}>
+              Continue
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+    </Card>
+  );
+}
+
+function AppearanceCard() {
+  const { colorScheme, setColorScheme } = useMantineColorScheme();
+  return (
+    <Card>
+      <Title order={4} mb="md">
+        Appearance
+      </Title>
+      <SegmentedControl
+        maw={480}
+        value={colorScheme}
+        onChange={(v) => setColorScheme(v as 'dark' | 'light' | 'auto')}
+        data={[
+          { value: 'dark', label: 'Dark' },
+          { value: 'light', label: 'Light' },
+          { value: 'auto', label: 'Follow system' },
+        ]}
+      />
+    </Card>
+  );
+}
+
+export function Settings() {
+  const { overview, refreshOverview } = useCopier();
+  if (!overview) return null;
+  return (
+    <>
+      <PageHeader title="Settings" description="Connection to cTrader and app preferences." />
+      <Stack gap="lg">
+        <CredentialsCard key={`${overview.credentials.source}-${overview.credentials.clientId}`} info={overview.credentials} onSaved={refreshOverview} />
+        <SignInCard signedIn={overview.signedIn} canSignIn={overview.credentials.source !== 'none'} onChanged={refreshOverview} />
+        <AppearanceCard />
+        <Card>
+          <Title order={4} mb="xs">
+            Data folder
+          </Title>
+          <Text size="sm" c="dimmed">
+            Token, settings (<Code>copier.toml</Code>) and logs are stored in:
+          </Text>
+          <Code block mt="xs">
+            {overview.dataDir}
+          </Code>
+        </Card>
+      </Stack>
+    </>
+  );
+}

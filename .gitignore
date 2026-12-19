@@ -2,3 +2,12 @@
 
 # Local secrets
 .env
+
+# Node / frontend
+node_modules/
+apps/desktop/dist/
+
+# Tauri generated files
+apps/desktop/src-tauri/gen/schemas/
+apps/desktop/test-results/
+apps/desktop/playwright-report/

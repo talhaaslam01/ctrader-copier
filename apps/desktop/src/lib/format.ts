@@ -1,0 +1,111 @@
+import type { ActivityEntry, CopierStatus, NoticeKind } from '../api/types';
+
+/** Activity categories used for badges and filters. */
+export type ActivityKind = 'start' | 'master' | 'dryRun' | 'sent' | 'filled' | 'skipped' | 'adjusted' | 'info' | 'failed' | 'warning';
+
+export interface DescribedEvent {
+  kind: ActivityKind;
+  label: string;
+  color: string;
+  /** Account the line is about (follower login), if any. */
+  account: number | null;
+  text: string;
+}
+
+const NOTICE: Record<NoticeKind, { kind: ActivityKind; label: string; color: string }> = {
+  skipped: { kind: 'skipped', label: 'SKIPPED', color: 'orange' },
+  adjusted: { kind: 'adjusted', label: 'ADJUSTED', color: 'yellow' },
+  info: { kind: 'info', label: 'INFO', color: 'gray' },
+};
+
+export function describeEvent(e: ActivityEntry): DescribedEvent {
+  switch (e.type) {
+    case 'started':
+      return {
+        kind: 'start',
+        label: 'STARTED',
+        color: 'blue',
+        account: null,
+        text: `${e.mode === 'live' ? 'Live copying' : 'Dry run'} started · master ${e.masterLogin} → ${e.followers.join(', ')} · ${e.masterPositions} open master position(s), ${e.linkedPositions} existing copies`,
+      };
+    case 'masterChange':
+      return { kind: 'master', label: 'MASTER', color: 'cyan', account: null, text: capitalize(e.description) };
+    case 'action':
+      return e.mode === 'live'
+        ? { kind: 'sent', label: 'SENT', color: 'teal', account: e.login, text: e.description }
+        : { kind: 'dryRun', label: 'DRY RUN', color: 'violet', account: e.login, text: `Would ${lowerFirstWord(e.description)}` };
+    case 'actionFailed':
+      return { kind: 'failed', label: 'FAILED', color: 'red', account: e.login, text: `${e.description} — ${e.error}` };
+    case 'notice':
+      return { ...NOTICE[e.kind], account: e.login, text: e.message };
+    case 'followerFilled':
+      return {
+        kind: 'filled',
+        label: 'FILLED',
+        color: 'green',
+        account: e.login,
+        text: `Position #${e.positionId} filled (copy of master #${e.masterPositionId})${e.latencyMs != null ? ` · ${e.latencyMs} ms after master` : ''}`,
+      };
+    case 'warning':
+      return { kind: 'warning', label: 'WARNING', color: 'red', account: null, text: e.message };
+  }
+}
+
+/** "OPEN BUY 1.00 lots …" → "open BUY 1.00 lots …" */
+function lowerFirstWord(s: string): string {
+  const [first, ...rest] = s.split(' ');
+  return [first.toLowerCase(), ...rest].join(' ');
+}
+
+function capitalize(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+export function formatTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+}
+
+export function formatMoney(v: number | null | undefined): string {
+  if (v == null) return '—';
+  return v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+export function formatLots(v: number): string {
+  return v.toFixed(2);
+}
+
+export function formatPrice(v: number | null | undefined): string {
+  if (v == null) return '—';
+  // Show the precision the price actually has (up to 5 decimals).
+  return String(Math.round(v * 1e5) / 1e5);
+}
+
+export function formatDuration(fromMs: number, toMs = Date.now()): string {
+  const s = Math.max(0, Math.floor((toMs - fromMs) / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s % 60}s`;
+  return `${s}s`;
+}
+
+export interface StatusLook {
+  label: string;
+  color: string;
+  description: string;
+}
+
+export function statusLook(status: CopierStatus): StatusLook {
+  if (status.state === 'stopped') return { label: 'Stopped', color: 'gray', description: 'Not copying.' };
+  if (status.state === 'starting') return { label: 'Starting…', color: 'blue', description: 'Connecting to cTrader…' };
+  return status.mode === 'live'
+    ? { label: 'Live', color: 'teal', description: 'Copying trades to the follower accounts.' }
+    : { label: 'Dry run', color: 'violet', description: 'Watching the master and simulating. Nothing is sent to followers.' };
+}
+
+/** Average copy latency from `followerFilled` events, or null. */
+export function averageLatency(activity: ActivityEntry[]): number | null {
+  const values = activity.flatMap((e) => (e.type === 'followerFilled' && e.latencyMs != null ? [e.latencyMs] : []));
+  if (values.length === 0) return null;
+  return Math.round(values.reduce((a, b) => a + b, 0) / values.length);
+}

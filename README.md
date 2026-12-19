@@ -9,7 +9,8 @@ Copies trades from one FTMO cTrader account (master) to others (followers) throu
 | 1. Connectivity: OAuth, accounts, live event stream | Built. Sign-in and accounts confirmed on real accounts; trade events still to be recorded once markets open |
 | 2. Market copy engine (open, close, partial close, SL/TP, TP levels, break-even) | Built and tested against a fake server. **Runs in dry-run by default** |
 | 3–5. Pending orders, reconnect/missed trades, risk guards | Not started |
-| 6–7. Tauri GUI, installer | Not started |
+| 6. Desktop app (Tauri + React + Mantine) | First version: dashboard, copy settings, positions, activity, settings, dark/light theme. Tray/autostart, history and risk meters still to come |
+| 7. Windows installer | Not started |
 
 ## Layout
 
@@ -22,6 +23,10 @@ crates/copier-core   Open API client, OAuth, copy calculations (no UI)
   src/copy/          Lot sizing, SL/TP absolute/relative, advanced TP scaling
   src/engine/        Copy engine: classify master changes → plan → simulate (dry-run) or send (live)
 crates/copier-cli    Developer CLI (`copier`) used for the step-1 connection test
+apps/desktop         Desktop app
+  src/               React + TypeScript + Mantine UI (src/api/mock.ts = sample-data backend)
+  src-tauri/         Tauri 2 backend (service.rs holds the logic, commands.rs exposes it)
+  e2e/               Playwright check of every page (mock backend, saves screenshots)
 docs/                Requirements
 ```
 
@@ -63,9 +68,27 @@ copier run                     # DRY-RUN: shows what it would do, sends nothing
 
 In dry-run, each master trade prints `DRY-RUN` lines describing exactly what the follower would receive. Activity is also appended to `copier.log`.
 
+## Desktop app
+
+Requirements: Rust, Node (via fnm, version in `apps/desktop/.node-version`), and on Linux/WSL the WebKitGTK packages (`webkit2gtk4.1-devel openssl-devel libappindicator-gtk3-devel librsvg2-devel libxdo-devel` on Fedora).
+
+```sh
+cd apps/desktop
+npm install
+npm run tauri dev          # run the app with hot reload
+npm run tauri build        # release build + installer for the current OS
+npm run dev                # UI only, in a browser, with sample data (nothing connects to cTrader)
+```
+
+The app keeps its credentials, token and `copier.toml` in the same data directory as the CLI.
+- **Credentials:** environment variables (`.env`) take priority. Otherwise enter them under **Settings**; they're saved to `credentials.json` (owner-only permissions).
+- **Dry-run first:** the app always starts the copier in dry-run. **Go live…** requires typing the master login.
+
 ## Tests
 
 ```sh
 cargo test --workspace                                       # unit, mock-server and engine tests (offline)
 cargo test -p copier-core --test live_smoke -- --ignored     # real TLS handshake with Spotware (no credentials needed)
+cd apps/desktop && npm test                                  # UI unit/component tests (Vitest)
+cd apps/desktop && npm run e2e                               # every page in a real browser (Playwright, mock backend)
 ```

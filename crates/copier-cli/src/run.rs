@@ -3,12 +3,11 @@
 use std::io::Write as _;
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use copier_core::engine::planner::NoticeKind;
 use copier_core::engine::settings::{CopierSettings, FollowerSettings};
 use copier_core::engine::{Engine, EngineEvent, EngineSetup, FollowerAccount, Mode, runner};
 use copier_core::session::Session;
-use copier_core::AccountInfo;
 use tokio::sync::mpsc;
 
 use crate::{credentials, display, list_accounts, token};
@@ -33,8 +32,7 @@ pub async fn init(data_dir: &Path, master: i64, force: bool) -> Result<()> {
         .collect();
     let settings = CopierSettings { master, followers };
     settings.validate()?;
-    std::fs::create_dir_all(data_dir)?;
-    std::fs::write(&path, settings.to_commented_toml())?;
+    settings.save(data_dir)?;
     println!("✔ Wrote {}", path.display());
     println!("  master: {master}");
     for f in &settings.followers {
@@ -49,29 +47,10 @@ pub async fn run(data_dir: &Path, live: bool) -> Result<()> {
     let creds = credentials(data_dir)?;
     let token = token(data_dir, &creds).await?;
     let accounts = list_accounts(&creds, &token).await?;
-    let find = |login: i64| -> Result<AccountInfo> {
-        accounts
-            .iter()
-            .find(|a| a.trader_login == Some(login))
-            .cloned()
-            .ok_or_else(|| anyhow!("account {login} from copier.toml is not accessible – run `copier login`"))
-    };
-    let master = find(settings.master)?;
-    let followers: Vec<(AccountInfo, FollowerSettings)> = settings
-        .followers
-        .iter()
-        .filter(|f| f.enabled)
-        .map(|f| Ok((find(f.login)?, f.clone())))
-        .collect::<Result<_>>()?;
-    if followers.is_empty() {
-        bail!("no enabled followers in copier.toml");
-    }
-
+    let resolved = settings.resolve(&accounts)?;
     let mode = if live { confirm_live(settings.master)? } else { Mode::DryRun };
 
-    let mut all = vec![master.clone()];
-    all.extend(followers.iter().map(|(a, _)| a.clone()));
-    let session = Session::open(&creds, &token, &all).await.context("connecting the accounts")?;
+    let session = Session::open(&creds, &token, &resolved.all()).await.context("connecting the accounts")?;
     for w in &session.warnings {
         eprintln!("⚠ {w}");
     }
@@ -79,9 +58,10 @@ pub async fn run(data_dir: &Path, live: bool) -> Result<()> {
 
     let setup = EngineSetup {
         mode,
-        master_account_id: master.ctid_trader_account_id,
+        master_account_id: resolved.master.ctid_trader_account_id,
         master_login: settings.master,
-        followers: followers
+        followers: resolved
+            .followers
             .iter()
             .map(|(a, s)| FollowerAccount { account_id: a.ctid_trader_account_id, login: s.login, settings: s.clone() })
             .collect(),

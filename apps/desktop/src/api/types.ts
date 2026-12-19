@@ -1,0 +1,112 @@
+// Mirrors the JSON produced by the Rust side (copier-core + src-tauri/service.rs).
+
+export type Mode = 'dryRun' | 'live';
+export type RunState = 'stopped' | 'starting' | 'running';
+
+export interface CopierStatus {
+  state: RunState;
+  mode: Mode | null;
+  /** Why the copier last stopped or failed to start. */
+  error: string | null;
+  startedAtMs: number | null;
+}
+
+export type CredentialsSource = 'env' | 'file' | 'none';
+
+export interface CredentialsInfo {
+  source: CredentialsSource;
+  clientId: string;
+  redirectUri: string;
+  hasSecret: boolean;
+}
+
+export interface CredentialsInput {
+  clientId: string;
+  /** `null` keeps the saved secret. */
+  clientSecret: string | null;
+  redirectUri: string;
+}
+
+export type SlTpMode = 'absolute' | 'relative';
+
+/** Same field names as copier.toml. */
+export interface FollowerSettings {
+  login: number;
+  enabled: boolean;
+  multiplier: number;
+  sl_tp_mode: SlTpMode;
+  max_slippage_pips: number | null;
+  max_lots: number | null;
+  symbols: string[] | null;
+}
+
+export interface CopierSettings {
+  master: number;
+  followers: FollowerSettings[];
+}
+
+export interface Overview {
+  dataDir: string;
+  credentials: CredentialsInfo;
+  signedIn: boolean;
+  settings: CopierSettings | null;
+  status: CopierStatus;
+}
+
+export interface AccountSummary {
+  login: number | null;
+  ctidTraderAccountId: number;
+  environment: 'live' | 'demo';
+  broker: string | null;
+  accountType: string;
+  balance: number | null;
+  leverage: number | null;
+  error: string | null;
+}
+
+export type NoticeKind = 'skipped' | 'adjusted' | 'info';
+
+export type EngineEvent =
+  | { type: 'started'; mode: Mode; masterLogin: number; followers: number[]; masterPositions: number; linkedPositions: number }
+  | { type: 'masterChange'; description: string }
+  | { type: 'action'; mode: Mode; login: number; description: string }
+  | { type: 'actionFailed'; login: number; description: string; error: string }
+  | { type: 'notice'; login: number; kind: NoticeKind; message: string }
+  | { type: 'followerFilled'; login: number; masterPositionId: number; positionId: number; latencyMs: number | null }
+  | { type: 'warning'; message: string };
+
+export type ActivityEntry = EngineEvent & { id: number; timeMs: number };
+
+export type Side = 'Buy' | 'Sell';
+
+export interface TpLevelView {
+  price: number;
+  lots: number;
+}
+
+export interface PositionView {
+  login: number;
+  positionId: number;
+  /** A dry-run copy that only exists in the simulation. */
+  simulated: boolean;
+  symbol: string;
+  side: Side;
+  lots: number;
+  entry: number | null;
+  stopLoss: number | null;
+  takeProfit: number | null;
+  tpLevels: TpLevelView[];
+  breakEven: { triggerPips: number; extraPips: number } | null;
+  trailing: boolean;
+  /** For follower positions: the master position they copy. */
+  copiedFrom: number | null;
+}
+
+export interface EngineSnapshot {
+  mode: Mode;
+  master: PositionView[];
+  followers: PositionView[];
+}
+
+export const STOPPED: CopierStatus = { state: 'stopped', mode: null, error: null, startedAtMs: null };
+export const EMPTY_SNAPSHOT: EngineSnapshot = { mode: 'dryRun', master: [], followers: [] };

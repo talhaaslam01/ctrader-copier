@@ -1,0 +1,288 @@
+// In-browser stand-in for the Tauri backend, with made-up accounts and a
+// scripted stream of master trades. Used for UI development, tests and
+// screenshots. It never talks to cTrader.
+import type { Backend, BackendHandlers } from './backend';
+import type {
+  AccountSummary,
+  ActivityEntry,
+  CopierSettings,
+  CopierStatus,
+  CredentialsInfo,
+  EngineEvent,
+  EngineSnapshot,
+  Mode,
+  PositionView,
+} from './types';
+import { EMPTY_SNAPSHOT, STOPPED } from './types';
+
+export interface MockOptions {
+  /** Play scripted trades while the copier runs (off in tests). */
+  autoplay?: boolean;
+  /** Milliseconds between scripted steps. */
+  stepMs?: number;
+  signedIn?: boolean;
+  configured?: boolean;
+  /** Pre-filled activity for screenshots. */
+  seedActivity?: boolean;
+}
+
+const MASTER = 5100001;
+const FOLLOWER_A = 5100002;
+const FOLLOWER_B = 5100003;
+
+const ACCOUNTS: AccountSummary[] = [
+  { login: MASTER, ctidTraderAccountId: 41000001, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 10391.5, leverage: 100, error: null },
+  { login: FOLLOWER_A, ctidTraderAccountId: 41000002, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 100000, leverage: 100, error: null },
+  { login: FOLLOWER_B, ctidTraderAccountId: 41000003, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 200000, leverage: 100, error: null },
+];
+
+const SETTINGS: CopierSettings = {
+  master: MASTER,
+  followers: [
+    { login: FOLLOWER_A, enabled: true, multiplier: 1, sl_tp_mode: 'relative', max_slippage_pips: 3, max_lots: null, symbols: null },
+    { login: FOLLOWER_B, enabled: true, multiplier: 2, sl_tp_mode: 'absolute', max_slippage_pips: 2, max_lots: 1.5, symbols: ['EURUSD', 'XAUUSD', 'US30'] },
+  ],
+};
+
+function pos(p: Partial<PositionView> & Pick<PositionView, 'login' | 'positionId' | 'symbol' | 'side' | 'lots'>): PositionView {
+  return { simulated: false, entry: null, stopLoss: null, takeProfit: null, tpLevels: [], breakEven: null, trailing: false, copiedFrom: null, ...p };
+}
+
+type Step = (mode: Mode, sim: Sim) => EngineEvent[];
+
+interface Sim {
+  master: PositionView[];
+  followers: PositionView[];
+  nextSimId: number;
+}
+
+function copy(sim: Sim, login: number, master: PositionView, lots: number, mode: Mode, slippage = 0): PositionView {
+  const id = mode === 'dryRun' ? -sim.nextSimId++ : 880000 + sim.nextSimId++;
+  const shift = slippage * (master.side === 'Buy' ? 1 : -1);
+  const round = (v: number | null) => (v == null ? null : Math.round((v + shift) * 1e5) / 1e5);
+  return {
+    ...master,
+    login,
+    positionId: id,
+    simulated: mode === 'dryRun',
+    lots,
+    entry: round(master.entry),
+    stopLoss: round(master.stopLoss),
+    takeProfit: round(master.takeProfit),
+    tpLevels: master.tpLevels.map((l) => ({ price: round(l.price)!, lots: (l.lots * lots) / master.lots })),
+    copiedFrom: master.positionId,
+  };
+}
+
+const label = (id: number) => (id < 0 ? `sim#${-id}` : `#${id}`);
+
+const SCRIPT: Step[] = [
+  (mode, sim) => {
+    const m = pos({ login: MASTER, positionId: 1001, symbol: 'EURUSD', side: 'Buy', lots: 1, entry: 1.08532, stopLoss: 1.0833, takeProfit: 1.0893, tpLevels: [{ price: 1.0873, lots: 0.5 }], breakEven: { triggerPips: 10, extraPips: 1 } });
+    sim.master.push(m);
+    const a = copy(sim, FOLLOWER_A, m, 1, mode, mode === 'live' ? 0.00012 : 0);
+    const b = copy(sim, FOLLOWER_B, m, 1.5, mode, mode === 'live' ? 0.00008 : 0);
+    sim.followers.push(a, b);
+    const events: EngineEvent[] = [
+      { type: 'masterChange', description: 'master opened BUY 1.00 lots EURUSD #1001 @ 1.08532 SL 1.0833 TP 1.0893 levels[1.0873] BE 10p+1p' },
+      { type: 'action', mode, login: FOLLOWER_A, description: 'OPEN BUY 1.00 lots EURUSD (copy of master #1001), only within 3.0 pips of 1.08532, SL 20.2 pips, TP 39.8 pips, 1 TP level(s), break-even 10p+1p' },
+      { type: 'notice', login: FOLLOWER_B, kind: 'adjusted', message: 'master #1001: capped at max_lots: 1.50 lots instead of 2.00' },
+      { type: 'action', mode, login: FOLLOWER_B, description: 'OPEN BUY 1.50 lots EURUSD (copy of master #1001), only within 2.0 pips of 1.08532, SL 20.2 pips, TP 39.8 pips, 1 TP level(s), break-even 10p+1p' },
+    ];
+    if (mode === 'live') {
+      events.push(
+        { type: 'followerFilled', login: FOLLOWER_A, masterPositionId: 1001, positionId: a.positionId, latencyMs: 142 },
+        { type: 'followerFilled', login: FOLLOWER_B, masterPositionId: 1001, positionId: b.positionId, latencyMs: 168 },
+        { type: 'action', mode, login: FOLLOWER_B, description: `SET SL 1.0833 TP 1.0893 levels[1.0873] BE 10p+1p on position ${label(b.positionId)} (copy of master #1001)` },
+      );
+    }
+    return events;
+  },
+  (mode, sim) => {
+    const m = pos({ login: MASTER, positionId: 1002, symbol: 'XAUUSD', side: 'Sell', lots: 0.3, entry: 2648.1, stopLoss: 2656.6, takeProfit: 2631.0, trailing: true });
+    sim.master.push(m);
+    const a = copy(sim, FOLLOWER_A, m, 0.3, mode);
+    const b = copy(sim, FOLLOWER_B, m, 0.6, mode);
+    sim.followers.push(a, b);
+    return [
+      { type: 'masterChange', description: 'master opened SELL 0.30 lots XAUUSD #1002 @ 2648.1 SL 2656.6 TP 2631 trailing' },
+      { type: 'action', mode, login: FOLLOWER_A, description: 'OPEN SELL 0.30 lots XAUUSD (copy of master #1002), only within 3.0 pips of 2648.1, SL 85.0 pips, TP 171.0 pips, trailing' },
+      { type: 'action', mode, login: FOLLOWER_B, description: 'OPEN SELL 0.60 lots XAUUSD (copy of master #1002), only within 2.0 pips of 2648.1, SL 85.0 pips, TP 171.0 pips, trailing' },
+    ];
+  },
+  (mode, sim) => {
+    const m = pos({ login: MASTER, positionId: 1003, symbol: 'GBPJPY', side: 'Buy', lots: 0.4, entry: 191.245, stopLoss: 190.9, takeProfit: 192.1 });
+    sim.master.push(m);
+    const a = copy(sim, FOLLOWER_A, m, 0.4, mode);
+    sim.followers.push(a);
+    return [
+      { type: 'masterChange', description: 'master opened BUY 0.40 lots GBPJPY #1003 @ 191.245 SL 190.9 TP 192.1' },
+      { type: 'action', mode, login: FOLLOWER_A, description: 'OPEN BUY 0.40 lots GBPJPY (copy of master #1003), only within 3.0 pips of 191.245, SL 34.5 pips, TP 85.5 pips' },
+      { type: 'notice', login: FOLLOWER_B, kind: 'skipped', message: "master #1003: GBPJPY is not in this follower's symbol list" },
+    ];
+  },
+  (mode, sim) => {
+    const m = sim.master.find((p) => p.positionId === 1001);
+    if (!m) return [];
+    m.stopLoss = 1.0845;
+    const events: EngineEvent[] = [{ type: 'masterChange', description: 'master changed #1001 EURUSD: was SL 1.0833 TP 1.0893 → now SL 1.0845 TP 1.0893' }];
+    for (const f of sim.followers.filter((f) => f.copiedFrom === 1001)) {
+      f.stopLoss = f.login === FOLLOWER_A ? 1.0845 + (f.entry! - m.entry!) : 1.0845;
+      f.stopLoss = Math.round(f.stopLoss * 1e5) / 1e5;
+      events.push({ type: 'action', mode, login: f.login, description: `SET SL ${f.stopLoss} TP ${f.takeProfit} on position ${label(f.positionId)} (copy of master #1001)` });
+    }
+    return events;
+  },
+  (_mode, sim) => {
+    const m = sim.master.find((p) => p.positionId === 1001);
+    if (!m) return [];
+    m.lots = 0.5;
+    m.tpLevels = [];
+    const events: EngineEvent[] = [{ type: 'masterChange', description: 'master closed 0.50 of 1.00 lots of #1001 EURUSD (SL/TP)' }];
+    for (const f of sim.followers.filter((f) => f.copiedFrom === 1001)) {
+      f.lots = f.lots / 2;
+      f.tpLevels = [];
+      events.push({ type: 'notice', login: f.login, kind: 'info', message: "master #1001: master TP level hit; the follower's own TP level handles it" });
+    }
+    return events;
+  },
+  (mode, sim) => {
+    const events: EngineEvent[] = [{ type: 'masterChange', description: 'master closed #1002 XAUUSD (manual)' }];
+    sim.master = sim.master.filter((p) => p.positionId !== 1002);
+    for (const f of sim.followers.filter((f) => f.copiedFrom === 1002)) {
+      events.push({ type: 'action', mode, login: f.login, description: `CLOSE ${f.lots.toFixed(2)} lots of position ${label(f.positionId)} (copy of master #1002)` });
+    }
+    sim.followers = sim.followers.filter((f) => f.copiedFrom !== 1002);
+    return events;
+  },
+];
+
+export function createMockBackend(opts: MockOptions = {}): Backend {
+  const { autoplay = true, stepMs = 2500, seedActivity = false } = opts;
+  let signedIn = opts.signedIn ?? true;
+  let settings: CopierSettings | null = opts.configured === false ? null : structuredClone(SETTINGS);
+  let credentials: CredentialsInfo = { source: 'file', clientId: '12345_demoClientId', redirectUri: 'http://127.0.0.1:5899/callback', hasSecret: true };
+  let status: CopierStatus = STOPPED;
+  let snapshot: EngineSnapshot = EMPTY_SNAPSHOT;
+  let activity: ActivityEntry[] = [];
+  let nextId = 1;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let sim: Sim = { master: [], followers: [], nextSimId: 1 };
+  let stepIndex = 0;
+  const listeners = new Set<BackendHandlers>();
+  const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
+
+  const push = (event: EngineEvent, timeMs = Date.now()) => {
+    const entry = { ...event, id: nextId++, timeMs } as ActivityEntry;
+    activity = [...activity, entry].slice(-2000);
+    listeners.forEach((l) => l.activity?.(entry));
+  };
+  const setStatus = (s: CopierStatus) => {
+    status = s;
+    listeners.forEach((l) => l.status?.(s));
+  };
+  const publish = (mode: Mode) => {
+    snapshot = { mode, master: structuredClone(sim.master), followers: structuredClone(sim.followers) };
+    listeners.forEach((l) => l.snapshot?.(snapshot));
+  };
+  const step = () => {
+    const mode = status.mode ?? 'dryRun';
+    const events = SCRIPT[stepIndex % SCRIPT.length](mode, sim);
+    stepIndex++;
+    if (stepIndex % SCRIPT.length === 0) sim = { master: [], followers: [], nextSimId: sim.nextSimId };
+    events.forEach((e) => push(e));
+    publish(mode);
+  };
+
+  if (seedActivity) {
+    const t0 = Date.now() - 60_000;
+    push({ type: 'started', mode: 'dryRun', masterLogin: MASTER, followers: [FOLLOWER_A, FOLLOWER_B], masterPositions: 0, linkedPositions: 0 }, t0);
+  }
+
+  return {
+    isDemo: true,
+    async overview() {
+      await delay(40);
+      return { dataDir: '~/.local/share/ctrader-copier (demo)', credentials, signedIn, settings, status };
+    },
+    async credentials() {
+      return credentials;
+    },
+    async saveCredentials(input) {
+      await delay();
+      if (!input.clientId.trim() || !input.redirectUri.trim()) throw 'client ID and redirect URI are required';
+      if (!input.clientSecret && !credentials.hasSecret) throw 'enter the client secret';
+      credentials = { source: 'file', clientId: input.clientId.trim(), redirectUri: input.redirectUri.trim(), hasSecret: true };
+    },
+    async signIn() {
+      await delay(1500);
+      signedIn = true;
+      return ACCOUNTS.length;
+    },
+    async submitSignInUrl(url) {
+      if (!url.includes('code=')) throw 'redirect URL has no `code` parameter';
+    },
+    async cancelSignIn() {},
+    async signOut() {
+      if (status.state !== 'stopped') throw 'stop the copier before signing out';
+      signedIn = false;
+    },
+    async accounts() {
+      await delay(400);
+      if (!signedIn) throw 'not signed in';
+      return structuredClone(ACCOUNTS);
+    },
+    async settings() {
+      return settings ? structuredClone(settings) : null;
+    },
+    async saveSettings(next) {
+      await delay();
+      if (next.followers.some((f) => f.login === next.master)) throw `copier.toml: follower ${next.master} is also the master`;
+      if (next.followers.some((f) => !(f.multiplier > 0))) throw 'copier.toml: multiplier must be > 0';
+      settings = structuredClone(next);
+    },
+    async start(live, confirmLogin) {
+      if (!settings) throw 'set up the master and followers first';
+      if (live && confirmLogin !== settings.master) throw `live mode not started: type the master login (${settings.master}) to confirm`;
+      if (status.state !== 'stopped') throw 'the copier is already running';
+      const mode: Mode = live ? 'live' : 'dryRun';
+      setStatus({ state: 'starting', mode, error: null, startedAtMs: null });
+      await delay(600);
+      setStatus({ state: 'running', mode, error: null, startedAtMs: Date.now() });
+      sim = { master: [], followers: [], nextSimId: 1 };
+      stepIndex = 0;
+      push({ type: 'started', mode, masterLogin: settings.master, followers: settings.followers.filter((f) => f.enabled).map((f) => f.login), masterPositions: 0, linkedPositions: 0 });
+      publish(mode);
+      if (autoplay) {
+        timer = setInterval(step, stepMs);
+        setTimeout(step, 400);
+      }
+      return status;
+    },
+    async stop() {
+      if (timer) clearInterval(timer);
+      timer = null;
+      sim = { master: [], followers: [], nextSimId: 1 };
+      snapshot = EMPTY_SNAPSHOT;
+      listeners.forEach((l) => l.snapshot?.(snapshot));
+      setStatus(STOPPED);
+      return status;
+    },
+    async status() {
+      return status;
+    },
+    async snapshot() {
+      return snapshot;
+    },
+    async activity() {
+      return activity;
+    },
+    async subscribe(h) {
+      listeners.add(h);
+      return () => listeners.delete(h);
+    },
+  };
+}
+
+/** Advances the mock by one scripted step (for tests and screenshots). */
+export const MOCK_LOGINS = { master: MASTER, followerA: FOLLOWER_A, followerB: FOLLOWER_B };

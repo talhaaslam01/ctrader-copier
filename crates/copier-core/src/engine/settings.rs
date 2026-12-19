@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::api::AccountInfo;
 use crate::copy::SlTpMode;
 use crate::copy::volume::VolumeRules;
 use crate::error::{Error, Result};
@@ -89,7 +90,55 @@ impl FollowerSettings {
     }
 }
 
+/// Settings matched to the accounts the token can access.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedAccounts {
+    pub master: AccountInfo,
+    /// Enabled followers only.
+    pub followers: Vec<(AccountInfo, FollowerSettings)>,
+}
+
+impl ResolvedAccounts {
+    /// Master first, then followers.
+    pub fn all(&self) -> Vec<AccountInfo> {
+        std::iter::once(self.master.clone()).chain(self.followers.iter().map(|(a, _)| a.clone())).collect()
+    }
+}
+
 impl CopierSettings {
+    /// Matches logins in the settings to accessible accounts.
+    pub fn resolve(&self, accounts: &[AccountInfo]) -> Result<ResolvedAccounts> {
+        let find = |login: i64| {
+            accounts.iter().find(|a| a.trader_login == Some(login)).cloned().ok_or_else(|| {
+                Error::Config(format!("account {login} is not accessible with the current sign-in (sign in again and grant access to it)"))
+            })
+        };
+        let master = find(self.master)?;
+        let followers = self
+            .followers
+            .iter()
+            .filter(|f| f.enabled)
+            .map(|f| Ok((find(f.login)?, f.clone())))
+            .collect::<Result<Vec<_>>>()?;
+        if followers.is_empty() {
+            return Err(Error::Config("no enabled followers".into()));
+        }
+        Ok(ResolvedAccounts { master, followers })
+    }
+
+    /// Writes the settings file (with explanatory comments).
+    pub fn save(&self, data_dir: &Path) -> Result<()> {
+        self.validate()?;
+        std::fs::create_dir_all(data_dir)?;
+        std::fs::write(Self::path(data_dir), self.to_commented_toml())?;
+        Ok(())
+    }
+
+    /// Loads the settings file if it exists.
+    pub fn load_optional(data_dir: &Path) -> Result<Option<Self>> {
+        if Self::path(data_dir).exists() { Self::load(data_dir).map(Some) } else { Ok(None) }
+    }
+
     pub fn path(data_dir: &Path) -> PathBuf {
         data_dir.join(SETTINGS_FILE)
     }
@@ -211,6 +260,39 @@ mod tests {
             let err = CopierSettings::from_toml(toml).unwrap_err().to_string();
             assert!(err.contains(needle), "{toml:?} → {err}");
         }
+    }
+
+    fn account(login: i64, ctid: i64) -> AccountInfo {
+        AccountInfo { ctid_trader_account_id: ctid, trader_login: Some(login), is_live: false, broker: Some("FTMO".into()) }
+    }
+
+    #[test]
+    fn resolves_accounts_and_skips_disabled_followers() {
+        let accounts = [account(1, 10), account(2, 20), account(3, 30)];
+        let mut off = FollowerSettings::new(3);
+        off.enabled = false;
+        let s = CopierSettings { master: 1, followers: vec![FollowerSettings::new(2), off] };
+        let r = s.resolve(&accounts).unwrap();
+        assert_eq!(r.master.ctid_trader_account_id, 10);
+        assert_eq!(r.followers.len(), 1);
+        assert_eq!(r.followers[0].0.ctid_trader_account_id, 20);
+        assert_eq!(r.all().len(), 2);
+
+        let missing = CopierSettings { master: 1, followers: vec![FollowerSettings::new(9)] };
+        assert!(missing.resolve(&accounts).unwrap_err().to_string().contains("9"));
+        let none = CopierSettings { master: 1, followers: vec![] };
+        assert!(none.resolve(&accounts).unwrap_err().to_string().contains("no enabled followers"));
+    }
+
+    #[test]
+    fn save_and_load_optional() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(CopierSettings::load_optional(dir.path()).unwrap(), None);
+        let s = CopierSettings { master: 1, followers: vec![FollowerSettings::new(2)] };
+        s.save(dir.path()).unwrap();
+        assert_eq!(CopierSettings::load_optional(dir.path()).unwrap(), Some(s));
+        let bad = CopierSettings { master: 1, followers: vec![FollowerSettings::new(1)] };
+        assert!(bad.save(dir.path()).is_err());
     }
 
     #[test]

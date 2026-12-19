@@ -1,0 +1,617 @@
+//! Application logic behind the Tauri commands, kept free of Tauri types so it
+//! can be unit-tested. Events for the UI go through a [`Sink`].
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use copier_core::auth::{self, TokenStore};
+use copier_core::config::{AppCredentials, ENV_CLIENT_ID, ENV_CLIENT_SECRET, ENV_REDIRECT_URI, Environment};
+use copier_core::engine::settings::CopierSettings;
+use copier_core::engine::{Engine, EngineEvent, EngineSetup, EngineSnapshot, FollowerAccount, Mode, runner};
+use copier_core::session::{self, Session};
+use copier_core::{AccountInfo, api};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, oneshot, watch};
+
+/// How many activity entries are kept for the UI.
+pub const ACTIVITY_LIMIT: usize = 2000;
+/// How long a sign-in waits for the browser before giving up.
+pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Receives state changes for the UI.
+pub trait Sink: Send + Sync + 'static {
+    fn activity(&self, entry: &ActivityEntry);
+    fn snapshot(&self, snapshot: &EngineSnapshot);
+    fn status(&self, status: &CopierStatus);
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityEntry {
+    pub id: u64,
+    pub time_ms: i64,
+    #[serde(flatten)]
+    pub event: EngineEvent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RunState {
+    Stopped,
+    Starting,
+    Running,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopierStatus {
+    pub state: RunState,
+    pub mode: Option<Mode>,
+    /// Why the copier last stopped or failed to start.
+    pub error: Option<String>,
+    pub started_at_ms: Option<i64>,
+}
+
+impl CopierStatus {
+    fn stopped(error: Option<String>) -> Self {
+        Self { state: RunState::Stopped, mode: None, error, started_at_ms: None }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CredentialsSource {
+    /// Environment variables / `.env` (read-only in the UI).
+    Env,
+    /// Saved from the app.
+    File,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialsInfo {
+    pub source: CredentialsSource,
+    pub client_id: String,
+    pub redirect_uri: String,
+    /// The secret itself is never sent to the UI.
+    pub has_secret: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialsInput {
+    pub client_id: String,
+    /// `None` keeps the saved secret.
+    pub client_secret: Option<String>,
+    pub redirect_uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Overview {
+    pub data_dir: String,
+    pub credentials: CredentialsInfo,
+    pub signed_in: bool,
+    pub settings: Option<CopierSettings>,
+    pub status: CopierStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSummary {
+    pub login: Option<i64>,
+    pub ctid_trader_account_id: i64,
+    pub environment: Environment,
+    pub broker: Option<String>,
+    pub account_type: String,
+    pub balance: Option<f64>,
+    pub leverage: Option<u32>,
+    pub error: Option<String>,
+}
+
+struct State {
+    status: CopierStatus,
+    activity: VecDeque<ActivityEntry>,
+    next_id: u64,
+    snapshot: EngineSnapshot,
+    stop: Option<oneshot::Sender<()>>,
+    sign_in: Option<mpsc::Sender<String>>,
+}
+
+#[derive(Clone)]
+pub struct CopierService {
+    data_dir: PathBuf,
+    sink: Arc<dyn Sink>,
+    state: Arc<Mutex<State>>,
+}
+
+type Res<T> = Result<T, String>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// Dry-run unless `live` is requested *and* the master login is typed back.
+pub fn requested_mode(settings: &CopierSettings, live: bool, confirm_login: Option<i64>) -> Res<Mode> {
+    if !live {
+        return Ok(Mode::DryRun);
+    }
+    match confirm_login {
+        Some(login) if login == settings.master => Ok(Mode::Live),
+        _ => Err(format!("live mode not started: type the master login ({}) to confirm", settings.master)),
+    }
+}
+
+impl CopierService {
+    pub fn new(data_dir: PathBuf, sink: Arc<dyn Sink>) -> Self {
+        let state = State {
+            status: CopierStatus::stopped(None),
+            activity: VecDeque::new(),
+            next_id: 1,
+            snapshot: EngineSnapshot::default(),
+            stop: None,
+            sign_in: None,
+        };
+        Self { data_dir, sink, state: Arc::new(Mutex::new(state)) }
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    // ---- credentials & sign-in ------------------------------------------
+
+    pub fn credentials_info(&self) -> CredentialsInfo {
+        let env_set = [ENV_CLIENT_ID, ENV_CLIENT_SECRET, ENV_REDIRECT_URI].iter().any(|k| std::env::var_os(k).is_some());
+        let (source, creds) = if env_set {
+            (CredentialsSource::Env, AppCredentials::from_env().ok())
+        } else {
+            match AppCredentials::load_file(&self.data_dir).ok().flatten() {
+                Some(c) => (CredentialsSource::File, Some(c)),
+                None => (CredentialsSource::None, None),
+            }
+        };
+        CredentialsInfo {
+            source,
+            client_id: creds.as_ref().map(|c| c.client_id.clone()).unwrap_or_default(),
+            redirect_uri: creds.as_ref().map(|c| c.redirect_uri.clone()).unwrap_or_default(),
+            has_secret: creds.is_some_and(|c| !c.client_secret.is_empty()),
+        }
+    }
+
+    pub fn save_credentials(&self, input: CredentialsInput) -> Res<()> {
+        if self.credentials_info().source == CredentialsSource::Env {
+            return Err("credentials come from environment variables / .env; edit them there".into());
+        }
+        let client_secret = match input.client_secret.filter(|s| !s.trim().is_empty()) {
+            Some(secret) => secret,
+            None => AppCredentials::load_file(&self.data_dir)
+                .map_err(err)?
+                .map(|c| c.client_secret)
+                .ok_or("enter the client secret")?,
+        };
+        let creds = AppCredentials {
+            client_id: input.client_id.trim().to_owned(),
+            client_secret: client_secret.trim().to_owned(),
+            redirect_uri: input.redirect_uri.trim().to_owned(),
+        };
+        creds.save(&self.data_dir).map_err(err)
+    }
+
+    fn credentials(&self) -> Res<AppCredentials> {
+        AppCredentials::load(&self.data_dir).map_err(err)
+    }
+
+    pub fn signed_in(&self) -> bool {
+        TokenStore::new(&self.data_dir).load().ok().flatten().is_some()
+    }
+
+    /// Opens the cTrader ID consent page via `open_url` and waits for the
+    /// redirect (or a URL pasted through [`submit_sign_in_url`](Self::submit_sign_in_url)).
+    /// Returns how many accounts were granted.
+    pub async fn sign_in(&self, open_url: impl FnOnce(&str) -> Res<()>) -> Res<usize> {
+        let creds = self.credentials()?;
+        let pending = auth::begin_login(&creds).await;
+        let (tx, mut rx) = mpsc::channel::<String>(1);
+        self.state.lock().unwrap().sign_in = Some(tx);
+        open_url(pending.url.as_str())?;
+
+        let result = tokio::time::timeout(SIGN_IN_TIMEOUT, async {
+            tokio::select! {
+                code = pending.wait_for_code() => code.map_err(err),
+                pasted = rx.recv() => match pasted {
+                    Some(url) => auth::extract_code(&url).map_err(err),
+                    None => Err("sign-in cancelled".to_owned()),
+                },
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err("timed out waiting for the browser sign-in".into()));
+        self.state.lock().unwrap().sign_in = None;
+
+        let token = auth::exchange_code(&auth::http_client(), &creds, &result?).await.map_err(err)?;
+        TokenStore::new(&self.data_dir).save(&token).map_err(err)?;
+        Ok(session::list_accounts(&creds, &token).await.map_err(err)?.len())
+    }
+
+    /// Completes a pending sign-in with the URL the browser was redirected to.
+    pub fn submit_sign_in_url(&self, url: String) -> Res<()> {
+        auth::extract_code(&url).map_err(err)?;
+        let tx = self.state.lock().unwrap().sign_in.clone().ok_or("no sign-in in progress")?;
+        tx.try_send(url).map_err(|_| "sign-in is no longer waiting".to_owned())
+    }
+
+    pub fn cancel_sign_in(&self) {
+        self.state.lock().unwrap().sign_in = None;
+    }
+
+    pub fn sign_out(&self) -> Res<()> {
+        if self.status().state != RunState::Stopped {
+            return Err("stop the copier before signing out".into());
+        }
+        TokenStore::new(&self.data_dir).clear().map_err(err)
+    }
+
+    // ---- accounts & settings --------------------------------------------
+
+    /// Accessible accounts with balance and type.
+    pub async fn accounts(&self) -> Res<Vec<AccountSummary>> {
+        let creds = self.credentials()?;
+        let token = session::valid_token(&self.data_dir, &creds).await.map_err(err)?;
+        let accounts = session::list_accounts(&creds, &token).await.map_err(err)?;
+        let mut by_env: HashMap<Environment, Vec<&AccountInfo>> = HashMap::new();
+        for a in &accounts {
+            by_env.entry(a.environment()).or_default().push(a);
+        }
+        let mut out = Vec::new();
+        for (env, list) in by_env {
+            let (client, _events) = session::connect_app(env, &creds).await.map_err(err)?;
+            for a in list {
+                let trader = async {
+                    client.authorize_account(a.ctid_trader_account_id, &token.access_token).await?;
+                    client.trader(a.ctid_trader_account_id).await
+                }
+                .await;
+                let mut summary = AccountSummary {
+                    login: a.trader_login,
+                    ctid_trader_account_id: a.ctid_trader_account_id,
+                    environment: env,
+                    broker: a.broker.clone(),
+                    account_type: "HEDGED".into(),
+                    balance: None,
+                    leverage: None,
+                    error: None,
+                };
+                match trader {
+                    Ok(t) => {
+                        summary.balance = Some(api::money(t.balance, t.money_digits));
+                        summary.leverage = t.leverage_in_cents.map(|l| l / 100);
+                        summary.account_type = account_type(t.account_type).into();
+                    }
+                    Err(e) => summary.error = Some(e.to_string()),
+                }
+                out.push(summary);
+            }
+            client.close();
+        }
+        out.sort_by_key(|a| a.login);
+        Ok(out)
+    }
+
+    pub fn settings(&self) -> Res<Option<CopierSettings>> {
+        CopierSettings::load_optional(&self.data_dir).map_err(err)
+    }
+
+    /// Saves settings. They take effect the next time the copier starts.
+    pub fn save_settings(&self, settings: CopierSettings) -> Res<()> {
+        settings.save(&self.data_dir).map_err(err)
+    }
+
+    pub fn overview(&self) -> Overview {
+        Overview {
+            data_dir: self.data_dir.display().to_string(),
+            credentials: self.credentials_info(),
+            signed_in: self.signed_in(),
+            settings: self.settings().ok().flatten(),
+            status: self.status(),
+        }
+    }
+
+    // ---- copier lifecycle -----------------------------------------------
+
+    pub fn status(&self) -> CopierStatus {
+        self.state.lock().unwrap().status.clone()
+    }
+
+    pub fn snapshot(&self) -> EngineSnapshot {
+        self.state.lock().unwrap().snapshot.clone()
+    }
+
+    pub fn activity(&self) -> Vec<ActivityEntry> {
+        self.state.lock().unwrap().activity.iter().cloned().collect()
+    }
+
+    fn set_status(&self, status: CopierStatus) {
+        self.state.lock().unwrap().status = status.clone();
+        self.sink.status(&status);
+    }
+
+    fn push_activity(&self, event: EngineEvent) {
+        let entry = {
+            let mut st = self.state.lock().unwrap();
+            let entry = ActivityEntry { id: st.next_id, time_ms: now_ms(), event };
+            st.next_id += 1;
+            st.activity.push_back(entry.clone());
+            while st.activity.len() > ACTIVITY_LIMIT {
+                st.activity.pop_front();
+            }
+            entry
+        };
+        self.sink.activity(&entry);
+    }
+
+    /// Starts the copier. Dry-run unless `live` and the master login is confirmed.
+    pub async fn start(&self, live: bool, confirm_login: Option<i64>) -> Res<CopierStatus> {
+        let settings = self.settings()?.ok_or("set up the master and followers first")?;
+        let mode = requested_mode(&settings, live, confirm_login)?;
+        {
+            let mut st = self.state.lock().unwrap();
+            if st.status.state != RunState::Stopped {
+                return Err("the copier is already running".into());
+            }
+            st.status = CopierStatus { state: RunState::Starting, mode: Some(mode), error: None, started_at_ms: None };
+        }
+        self.sink.status(&self.status());
+
+        match self.launch(settings, mode).await {
+            Ok(()) => {
+                let status = CopierStatus { state: RunState::Running, mode: Some(mode), error: None, started_at_ms: Some(now_ms()) };
+                self.set_status(status.clone());
+                Ok(status)
+            }
+            Err(e) => {
+                self.set_status(CopierStatus::stopped(Some(e.clone())));
+                Err(e)
+            }
+        }
+    }
+
+    async fn launch(&self, settings: CopierSettings, mode: Mode) -> Res<()> {
+        let creds = self.credentials()?;
+        let token = session::valid_token(&self.data_dir, &creds).await.map_err(err)?;
+        let accounts = session::list_accounts(&creds, &token).await.map_err(err)?;
+        let resolved = settings.resolve(&accounts).map_err(err)?;
+        let session = Session::open(&creds, &token, &resolved.all()).await.map_err(err)?;
+        for w in &session.warnings {
+            self.push_activity(EngineEvent::Warning { message: w.clone() });
+        }
+        let Session { clients, events, .. } = session;
+
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let svc = self.clone();
+        tokio::spawn(async move {
+            while let Some(ev) = out_rx.recv().await {
+                svc.push_activity(ev);
+            }
+        });
+
+        let setup = EngineSetup {
+            mode,
+            master_account_id: resolved.master.ctid_trader_account_id,
+            master_login: settings.master,
+            followers: resolved
+                .followers
+                .iter()
+                .map(|(a, s)| FollowerAccount { account_id: a.ctid_trader_account_id, login: s.login, settings: s.clone() })
+                .collect(),
+            clients,
+        };
+        let engine = Engine::start(setup, out_tx).await.map_err(err)?;
+        self.run_engine(engine, events);
+        Ok(())
+    }
+
+    /// Runs a started engine in the background and keeps the UI updated.
+    pub fn run_engine(&self, engine: Engine, events: mpsc::UnboundedReceiver<copier_core::ServerEvent>) {
+        let (snap_tx, mut snap_rx) = watch::channel(engine.snapshot());
+        let svc = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let snap = snap_rx.borrow_and_update().clone();
+                svc.state.lock().unwrap().snapshot = snap.clone();
+                svc.sink.snapshot(&snap);
+                if snap_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+            // The engine is gone (stopped or failed): nothing is tracked any more.
+            let empty = EngineSnapshot::default();
+            svc.state.lock().unwrap().snapshot = empty.clone();
+            svc.sink.snapshot(&empty);
+        });
+
+        let handle = runner::spawn(engine, events, Some(snap_tx));
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        self.state.lock().unwrap().stop = Some(stop_tx);
+        let svc = self.clone();
+        tokio::spawn(async move {
+            let result = handle
+                .run_until(async {
+                    let _ = stop_rx.await;
+                })
+                .await;
+            svc.state.lock().unwrap().stop = None;
+            let error = result.err().map(|e| format!("copier stopped: {e}"));
+            if let Some(e) = &error {
+                svc.push_activity(EngineEvent::Warning { message: e.clone() });
+            }
+            svc.set_status(CopierStatus::stopped(error));
+        });
+    }
+
+    /// Asks the copier to stop; the status becomes `stopped` once it has.
+    pub fn stop(&self) -> CopierStatus {
+        let stop = self.state.lock().unwrap().stop.take();
+        if let Some(tx) = stop {
+            let _ = tx.send(());
+        }
+        self.status()
+    }
+}
+
+fn account_type(value: Option<i32>) -> &'static str {
+    use copier_core::proto::ProtoOaAccountType as T;
+    match value.and_then(|v| T::try_from(v).ok()) {
+        Some(T::Hedged) | None => "HEDGED",
+        Some(T::Netted) => "NETTED",
+        Some(T::SpreadBetting) => "SPREAD BETTING",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use copier_core::engine::settings::FollowerSettings;
+
+    #[derive(Default)]
+    struct Recorder {
+        activity: Mutex<Vec<ActivityEntry>>,
+        statuses: Mutex<Vec<CopierStatus>>,
+    }
+
+    impl Sink for Recorder {
+        fn activity(&self, entry: &ActivityEntry) {
+            self.activity.lock().unwrap().push(entry.clone());
+        }
+        fn snapshot(&self, _snapshot: &EngineSnapshot) {}
+        fn status(&self, status: &CopierStatus) {
+            self.statuses.lock().unwrap().push(status.clone());
+        }
+    }
+
+    fn service() -> (CopierService, Arc<Recorder>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = Arc::new(Recorder::default());
+        (CopierService::new(dir.path().to_path_buf(), rec.clone()), rec, dir)
+    }
+
+    fn settings() -> CopierSettings {
+        CopierSettings { master: 5_100_001, followers: vec![FollowerSettings::new(5_100_002)] }
+    }
+
+    #[test]
+    fn dry_run_unless_live_is_confirmed_with_master_login() {
+        let s = settings();
+        assert_eq!(requested_mode(&s, false, None), Ok(Mode::DryRun));
+        assert_eq!(requested_mode(&s, false, Some(1)), Ok(Mode::DryRun));
+        assert!(requested_mode(&s, true, None).is_err());
+        assert!(requested_mode(&s, true, Some(5_100_002)).is_err(), "follower login is not the confirmation");
+        assert_eq!(requested_mode(&s, true, Some(5_100_001)), Ok(Mode::Live));
+    }
+
+    #[tokio::test]
+    async fn live_start_without_confirmation_is_refused_before_connecting() {
+        let (svc, rec, _dir) = service();
+        svc.save_settings(settings()).unwrap();
+        let e = svc.start(true, Some(123)).await.unwrap_err();
+        assert!(e.contains("5100001"), "{e}");
+        assert_eq!(svc.status().state, RunState::Stopped);
+        assert!(rec.statuses.lock().unwrap().is_empty(), "never reached the starting state");
+    }
+
+    #[tokio::test]
+    async fn start_requires_settings() {
+        let (svc, _rec, _dir) = service();
+        assert!(svc.start(false, None).await.unwrap_err().contains("master"));
+    }
+
+    #[tokio::test]
+    async fn start_without_credentials_reports_and_returns_to_stopped() {
+        if std::env::var_os(ENV_CLIENT_ID).is_some() {
+            return; // credentials from the environment would make this hit the network
+        }
+        let (svc, rec, _dir) = service();
+        svc.save_settings(settings()).unwrap();
+        let e = svc.start(false, None).await.unwrap_err();
+        assert!(e.contains("credentials"), "{e}");
+        let statuses = rec.statuses.lock().unwrap().clone();
+        assert_eq!(statuses.first().map(|s| s.state), Some(RunState::Starting));
+        assert_eq!(statuses.first().and_then(|s| s.mode), Some(Mode::DryRun));
+        assert_eq!(statuses.last().map(|s| s.state), Some(RunState::Stopped));
+        assert!(svc.status().error.unwrap().contains("credentials"));
+    }
+
+    #[test]
+    fn credentials_saved_without_exposing_the_secret() {
+        if std::env::var_os(ENV_CLIENT_ID).is_some() {
+            return;
+        }
+        let (svc, _rec, _dir) = service();
+        assert_eq!(svc.credentials_info().source, CredentialsSource::None);
+        let input = |secret: Option<&str>| CredentialsInput {
+            client_id: " 123_abc ".into(),
+            client_secret: secret.map(Into::into),
+            redirect_uri: "http://127.0.0.1:5899/callback".into(),
+        };
+        assert!(svc.save_credentials(input(None)).unwrap_err().contains("secret"));
+        svc.save_credentials(input(Some("s3cret"))).unwrap();
+        let info = svc.credentials_info();
+        assert_eq!(info.source, CredentialsSource::File);
+        assert_eq!(info.client_id, "123_abc");
+        assert!(info.has_secret);
+        assert!(!serde_json::to_string(&info).unwrap().contains("s3cret"));
+        // Saving again without a secret keeps the stored one.
+        svc.save_credentials(CredentialsInput { client_id: "456".into(), ..input(None) }).unwrap();
+        assert_eq!(AppCredentials::load_file(svc.data_dir()).unwrap().unwrap().client_secret, "s3cret");
+    }
+
+    #[test]
+    fn settings_roundtrip_and_validation() {
+        let (svc, _rec, _dir) = service();
+        assert_eq!(svc.settings().unwrap(), None);
+        svc.save_settings(settings()).unwrap();
+        assert_eq!(svc.settings().unwrap(), Some(settings()));
+        let bad = CopierSettings { master: 1, followers: vec![FollowerSettings::new(1)] };
+        assert!(svc.save_settings(bad).is_err());
+    }
+
+    #[test]
+    fn activity_is_capped_and_numbered() {
+        let (svc, rec, _dir) = service();
+        for i in 0..ACTIVITY_LIMIT + 5 {
+            svc.push_activity(EngineEvent::Warning { message: i.to_string() });
+        }
+        let all = svc.activity();
+        assert_eq!(all.len(), ACTIVITY_LIMIT);
+        assert_eq!(all[0].id, 6, "oldest entries dropped");
+        assert_eq!(rec.activity.lock().unwrap().len(), ACTIVITY_LIMIT + 5);
+        let json = serde_json::to_value(&all[0]).unwrap();
+        assert_eq!(json["type"], "warning");
+        assert!(json["timeMs"].as_i64().unwrap() > 0);
+    }
+
+    #[test]
+    fn submit_sign_in_url_validates_and_needs_a_pending_sign_in() {
+        let (svc, _rec, _dir) = service();
+        assert!(svc.submit_sign_in_url("https://example.com/cb".into()).unwrap_err().contains("code"));
+        assert!(svc.submit_sign_in_url("https://example.com/cb?code=abc".into()).unwrap_err().contains("no sign-in"));
+    }
+
+    #[test]
+    fn sign_out_clears_token() {
+        let (svc, _rec, dir) = service();
+        TokenStore::new(dir.path())
+            .save(&auth::TokenSet { access_token: "a".into(), refresh_token: "r".into(), expires_at: i64::MAX })
+            .unwrap();
+        assert!(svc.signed_in());
+        svc.sign_out().unwrap();
+        assert!(!svc.signed_in());
+    }
+}

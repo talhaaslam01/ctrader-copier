@@ -1,0 +1,48 @@
+import type {
+  AccountSummary,
+  ActivityEntry,
+  CopierSettings,
+  CopierStatus,
+  CredentialsInfo,
+  CredentialsInput,
+  EngineSnapshot,
+  Overview,
+} from './types';
+
+export interface BackendHandlers {
+  activity?: (entry: ActivityEntry) => void;
+  snapshot?: (snapshot: EngineSnapshot) => void;
+  status?: (status: CopierStatus) => void;
+}
+
+/** Everything the UI can ask of the app. Implemented by Tauri and by the mock. */
+export interface Backend {
+  /** True for the in-browser mock with sample data. */
+  readonly isDemo: boolean;
+  overview(): Promise<Overview>;
+  credentials(): Promise<CredentialsInfo>;
+  saveCredentials(input: CredentialsInput): Promise<void>;
+  /** Opens the browser and resolves with the number of granted accounts. */
+  signIn(): Promise<number>;
+  submitSignInUrl(url: string): Promise<void>;
+  cancelSignIn(): Promise<void>;
+  signOut(): Promise<void>;
+  accounts(): Promise<AccountSummary[]>;
+  settings(): Promise<CopierSettings | null>;
+  saveSettings(settings: CopierSettings): Promise<void>;
+  /** Dry-run unless `live` is true and `confirmLogin` is the master login. */
+  start(live: boolean, confirmLogin?: number): Promise<CopierStatus>;
+  stop(): Promise<CopierStatus>;
+  status(): Promise<CopierStatus>;
+  snapshot(): Promise<EngineSnapshot>;
+  activity(): Promise<ActivityEntry[]>;
+  /** Subscribes to live updates; resolves with an unsubscribe function. */
+  subscribe(handlers: BackendHandlers): Promise<() => void>;
+}
+
+/** Turns whatever a command rejected with into a readable message. */
+export function errorMessage(e: unknown): string {
+  if (typeof e === 'string') return e;
+  if (e instanceof Error) return e.message;
+  return JSON.stringify(e);
+}

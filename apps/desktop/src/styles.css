@@ -1,0 +1,27 @@
+/* Small global additions on top of Mantine's styles. */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes copier-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 55%, transparent); }
+  70% { box-shadow: 0 0 0 7px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+.pulse-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: copier-pulse 1.8s infinite;
+}
+
+.static-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}

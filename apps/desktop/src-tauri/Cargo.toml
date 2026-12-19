@@ -1,0 +1,25 @@
+[package]
+name = "copier-desktop"
+description = "cTrader trade copier – desktop app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "copier_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+copier-core = { version = "0.1.0", path = "../../../crates/copier-core" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tokio = { version = "1.54.2", features = ["sync", "time", "macros", "rt"] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "test-util"] }

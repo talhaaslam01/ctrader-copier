@@ -1,0 +1,73 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it } from 'vitest';
+import { createMockBackend, MOCK_LOGINS } from './api/mock';
+import App from './App';
+import { render } from '@testing-library/react';
+
+
+describe('App (mock backend)', () => {
+  it('starts in dry run from the dashboard and stops again', async () => {
+    const backend = createMockBackend({ autoplay: false });
+    render(<App backend={backend} />);
+    expect(await screen.findByTestId('copier-state')).toHaveTextContent('Stopped');
+    // Accounts load once signed in.
+    expect(await screen.findByText(String(MOCK_LOGINS.master))).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /start dry run/i }));
+    await waitFor(() => expect(screen.getByTestId('copier-state')).toHaveTextContent('Dry run'));
+    expect(screen.getByTestId('status-badge')).toHaveTextContent('Dry run');
+    expect((await backend.status()).mode).toBe('dryRun');
+
+    await userEvent.click(screen.getByRole('button', { name: /^stop$/i }));
+    await waitFor(() => expect(screen.getByTestId('copier-state')).toHaveTextContent('Stopped'));
+  });
+
+  it('requires the master login before going live', async () => {
+    const backend = createMockBackend({ autoplay: false });
+    render(<App backend={backend} />);
+    const goLive = await screen.findByRole('button', { name: /go live/i });
+    await waitFor(() => expect(goLive).toBeEnabled());
+    await userEvent.click(goLive);
+    const dialog = await screen.findByRole('dialog');
+    const confirm = within(dialog).getByRole('button', { name: /start live copying/i });
+    expect(confirm).toBeDisabled();
+    await userEvent.type(within(dialog).getByLabelText(/type the master login/i), String(MOCK_LOGINS.master));
+    await userEvent.click(confirm);
+    await waitFor(() => expect(screen.getByTestId('copier-state')).toHaveTextContent('Live copying'));
+    expect((await backend.status()).mode).toBe('live');
+  });
+
+  it('shows setup steps when nothing is configured', async () => {
+    render(<App backend={createMockBackend({ autoplay: false, configured: false, signedIn: false })} />);
+    expect(await screen.findByText(/finish setting up/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /start dry run/i })).toBeDisabled();
+  });
+
+  it('saves edited copy settings', async () => {
+    const backend = createMockBackend({ autoplay: false });
+    render(<App backend={backend} />);
+    await userEvent.click(await screen.findByText('Copy settings'));
+    const card = await screen.findByTestId(`follower-${MOCK_LOGINS.followerA}`);
+    const multiplier = within(card).getByLabelText(/lot multiplier/i);
+    await userEvent.clear(multiplier);
+    await userEvent.type(multiplier, '0.25');
+    await userEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(async () => {
+      const saved = await backend.settings();
+      expect(saved?.followers.find((f) => f.login === MOCK_LOGINS.followerA)?.multiplier).toBe(0.25);
+    });
+  });
+
+  it('blocks saving an invalid multiplier', async () => {
+    const backend = createMockBackend({ autoplay: false });
+    render(<App backend={backend} />);
+    await userEvent.click(await screen.findByText('Copy settings'));
+    const card = await screen.findByTestId(`follower-${MOCK_LOGINS.followerA}`);
+    const multiplier = within(card).getByLabelText(/lot multiplier/i);
+    await userEvent.clear(multiplier);
+    await userEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    expect(await within(card).findByText('Must be greater than 0')).toBeInTheDocument();
+    expect((await backend.settings())?.followers[0].multiplier).toBe(1);
+  });
+});

@@ -8,6 +8,7 @@ use crate::error::{Error, Result};
 /// cTrader Open API environment. FTMO accounts report which one they belong
 /// to via `ProtoOACtidTraderAccount.isLive`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Environment {
     Live,
     Demo,
