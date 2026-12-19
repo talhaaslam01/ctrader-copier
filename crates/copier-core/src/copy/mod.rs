@@ -61,6 +61,7 @@ impl Side {
 
 /// How a follower's SL/TP relate to the master's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum SlTpMode {
     /// Same price levels as the master.
     #[default]

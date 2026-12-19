@@ -1,0 +1,318 @@
+//! End-to-end engine tests against a scripted mock of the Open API server.
+//! Nothing here touches the network; "live mode" only ever talks to the mock.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use copier_core::codec::OpenApiCodec;
+use copier_core::copy::SlTpMode;
+use copier_core::engine::settings::FollowerSettings;
+use copier_core::engine::{Engine, EngineEvent, EngineSetup, FollowerAccount, Mode};
+use copier_core::messages::{OaMessage, decode, envelope};
+use copier_core::proto::{self, ProtoMessage, ProtoOaExecutionType as Exec, ProtoOaOrderType, ProtoOaPositionStatus};
+use copier_core::{Client, ClientConfig, EventReceiver};
+use futures_util::{SinkExt, StreamExt};
+use tokio::sync::mpsc;
+use tokio_util::codec::Framed;
+
+const MASTER: i64 = 1;
+const FOLLOWER: i64 = 2;
+const LOT: i64 = 10_000_000;
+
+struct Mock {
+    push: mpsc::UnboundedSender<ProtoMessage>,
+    trading: mpsc::UnboundedReceiver<ProtoMessage>,
+}
+
+fn eurusd() -> proto::ProtoOaSymbol {
+    proto::ProtoOaSymbol {
+        symbol_id: 1,
+        digits: 5,
+        pip_position: 4,
+        lot_size: Some(LOT),
+        min_volume: Some(100_000),
+        max_volume: Some(5_000_000_000),
+        step_volume: Some(100_000),
+        ..Default::default()
+    }
+}
+
+/// Answers read-only requests, records trading requests, and lets the test push events.
+fn spawn_mock(reconcile: HashMap<i64, Vec<proto::ProtoOaPosition>>, reject_orders: bool) -> (Client, EventReceiver, Mock) {
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let config = ClientConfig { heartbeat_interval: Duration::from_secs(3600), ..Default::default() };
+    let (client, events) = Client::from_stream(client_io, config);
+    let mut server = Framed::new(server_io, OpenApiCodec::default());
+    let (push_tx, mut push_rx) = mpsc::unbounded_channel::<ProtoMessage>();
+    let (trading_tx, trading_rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(async move {
+        loop {
+            let req = tokio::select! {
+                msg = server.next() => match msg { Some(Ok(m)) => m, _ => break },
+                push = push_rx.recv() => match push {
+                    Some(p) => { server.send(p).await.unwrap(); continue }
+                    None => break,
+                },
+            };
+            let id = req.client_msg_id.clone();
+            let reply = |msg: ProtoMessage| ProtoMessage { client_msg_id: id.clone(), ..msg };
+            let pt = req.payload_type;
+            let response = if pt == proto::ProtoOaSymbolsListReq::PAYLOAD_TYPE {
+                let r: proto::ProtoOaSymbolsListReq = decode(&req).unwrap();
+                envelope(&proto::ProtoOaSymbolsListRes {
+                    ctid_trader_account_id: r.ctid_trader_account_id,
+                    symbol: vec![proto::ProtoOaLightSymbol { symbol_id: 1, symbol_name: Some("EURUSD".into()), ..Default::default() }],
+                    ..Default::default()
+                }, None)
+            } else if pt == proto::ProtoOaSymbolByIdReq::PAYLOAD_TYPE {
+                let r: proto::ProtoOaSymbolByIdReq = decode(&req).unwrap();
+                envelope(&proto::ProtoOaSymbolByIdRes { ctid_trader_account_id: r.ctid_trader_account_id, symbol: vec![eurusd()], ..Default::default() }, None)
+            } else if pt == proto::ProtoOaReconcileReq::PAYLOAD_TYPE {
+                let r: proto::ProtoOaReconcileReq = decode(&req).unwrap();
+                envelope(&proto::ProtoOaReconcileRes {
+                    ctid_trader_account_id: r.ctid_trader_account_id,
+                    position: reconcile.get(&r.ctid_trader_account_id).cloned().unwrap_or_default(),
+                    ..Default::default()
+                }, None)
+            } else if [
+                proto::ProtoOaNewOrderReq::PAYLOAD_TYPE,
+                proto::ProtoOaClosePositionReq::PAYLOAD_TYPE,
+                proto::ProtoOaAmendPositionSltpReq::PAYLOAD_TYPE,
+                proto::ProtoOaCancelOrderReq::PAYLOAD_TYPE,
+                proto::ProtoOaAmendOrderReq::PAYLOAD_TYPE,
+            ]
+            .contains(&pt)
+            {
+                trading_tx.send(req.clone()).unwrap();
+                if reject_orders {
+                    envelope(&proto::ProtoOaOrderErrorEvent {
+                        ctid_trader_account_id: FOLLOWER,
+                        error_code: "NOT_ENOUGH_MONEY".into(),
+                        description: Some("Not enough money".into()),
+                        ..Default::default()
+                    }, None)
+                } else {
+                    envelope(&proto::ProtoOaExecutionEvent {
+                        ctid_trader_account_id: FOLLOWER,
+                        execution_type: Exec::OrderAccepted as i32,
+                        ..Default::default()
+                    }, None)
+                }
+            } else if pt == proto::ProtoHeartbeatEvent::PAYLOAD_TYPE {
+                continue;
+            } else {
+                envelope(&proto::ProtoOaErrorRes { error_code: "UNSUPPORTED_MESSAGE".into(), ..Default::default() }, None)
+            };
+            server.send(reply(response)).await.unwrap();
+        }
+    });
+    (client, events, Mock { push: push_tx, trading: trading_rx })
+}
+
+fn position(id: i64, volume: i64, entry: f64, sl: Option<f64>, tp: Option<f64>, label: Option<&str>) -> proto::ProtoOaPosition {
+    proto::ProtoOaPosition {
+        position_id: id,
+        trade_data: proto::ProtoOaTradeData {
+            symbol_id: 1,
+            volume,
+            trade_side: proto::ProtoOaTradeSide::Buy as i32,
+            label: label.map(Into::into),
+            ..Default::default()
+        },
+        position_status: ProtoOaPositionStatus::PositionStatusOpen as i32,
+        price: Some(entry),
+        stop_loss: sl,
+        take_profit: tp,
+        ..Default::default()
+    }
+}
+
+fn closed(mut p: proto::ProtoOaPosition) -> proto::ProtoOaPosition {
+    p.position_status = ProtoOaPositionStatus::PositionStatusClosed as i32;
+    p
+}
+
+fn exec_event(account: i64, exec: Exec, pos: proto::ProtoOaPosition, order: Option<(ProtoOaOrderType, bool)>, deal: Option<(f64, i64)>) -> ProtoMessage {
+    envelope(
+        &proto::ProtoOaExecutionEvent {
+            ctid_trader_account_id: account,
+            execution_type: exec as i32,
+            position: Some(pos),
+            order: order.map(|(t, closing)| proto::ProtoOaOrder { order_type: t as i32, closing_order: Some(closing), ..Default::default() }),
+            deal: deal.map(|(price, time)| proto::ProtoOaDeal { execution_price: Some(price), execution_timestamp: time, ..Default::default() }),
+            ..Default::default()
+        },
+        None,
+    )
+}
+
+fn setup(mode: Mode, client: &Client, settings: FollowerSettings) -> EngineSetup {
+    EngineSetup {
+        mode,
+        master_account_id: MASTER,
+        master_login: 5_100_001,
+        followers: vec![FollowerAccount { account_id: FOLLOWER, login: 5_100_002, settings }],
+        clients: HashMap::from([(MASTER, client.clone()), (FOLLOWER, client.clone())]),
+    }
+}
+
+/// Feeds every event that arrives within a short quiet period to the engine.
+async fn settle(engine: &mut Engine, events: &mut EventReceiver) {
+    while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(150), events.recv()).await {
+        engine.handle(ev).await.unwrap();
+    }
+}
+
+fn drain(out: &mut mpsc::UnboundedReceiver<EngineEvent>) -> Vec<EngineEvent> {
+    let mut v = Vec::new();
+    while let Ok(e) = out.try_recv() {
+        v.push(e);
+    }
+    v
+}
+
+fn actions(events: &[EngineEvent]) -> Vec<(Mode, String)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::Action { mode, description, .. } => Some((*mode, description.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn next_trading(mock: &mut Mock) -> ProtoMessage {
+    tokio::time::timeout(Duration::from_secs(2), mock.trading.recv()).await.expect("expected a trading request").unwrap()
+}
+
+#[tokio::test]
+async fn dry_run_never_sends_trading_requests() {
+    // Master already has #50; the follower holds a real copy of it (#900).
+    let reconcile = HashMap::from([
+        (MASTER, vec![position(50, LOT, 1.1, Some(1.098), None, None)]),
+        (FOLLOWER, vec![position(900, LOT, 1.1, Some(1.098), None, Some("cpy:50"))]),
+    ]);
+    let (client, mut events, mut mock) = spawn_mock(reconcile, false);
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::DryRun, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    assert_eq!(engine.mode(), Mode::DryRun);
+    let started = drain(&mut out);
+    assert!(matches!(started[0], EngineEvent::Started { mode: Mode::DryRun, master_positions: 1, linked_positions: 1, .. }), "{started:?}");
+
+    // New master trade, partial close, then the pre-existing position closes.
+    let open = position(100, LOT, 1.1, Some(1.098), Some(1.105), None);
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, open.clone(), Some((ProtoOaOrderType::Market, false)), Some((1.1, 1_000)))).unwrap();
+    let mut reduced = open.clone();
+    reduced.trade_data.volume = 4_000_000;
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, reduced, Some((ProtoOaOrderType::Market, true)), None)).unwrap();
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, closed(position(50, LOT, 1.1, None, None, None)), Some((ProtoOaOrderType::StopLossTakeProfit, true)), None)).unwrap();
+    settle(&mut engine, &mut events).await;
+
+    let acts = actions(&drain(&mut out));
+    assert_eq!(acts.len(), 3, "{acts:?}");
+    assert!(acts.iter().all(|(m, _)| *m == Mode::DryRun));
+    assert!(acts[0].1.starts_with("OPEN BUY 1.00 lots EURUSD (copy of master #100), only within 3.0 pips of 1.1, SL 20.0 pips, TP 50.0 pips"), "{}", acts[0].1);
+    assert!(acts[1].1.starts_with("CLOSE 0.60 lots (partial) of position sim#1"), "{}", acts[1].1);
+    assert!(acts[2].1.starts_with("CLOSE 1.00 lots of position #900"), "{}", acts[2].1);
+
+    assert!(mock.trading.try_recv().is_err(), "dry-run must not send any trading request");
+}
+
+#[tokio::test]
+async fn live_mode_sends_orders_amends_and_closes() {
+    let (client, mut events, mut mock) = spawn_mock(HashMap::new(), false);
+    let mut settings = FollowerSettings::new(5_100_002);
+    settings.multiplier = 0.5;
+    settings.sl_tp_mode = SlTpMode::Absolute;
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::Live, &client, settings), out_tx).await.unwrap();
+
+    // 1. Master opens → market-range copy for half the size with relative SL/TP.
+    let open = position(100, LOT, 1.1, Some(1.098), Some(1.105), None);
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, open.clone(), Some((ProtoOaOrderType::Market, false)), Some((1.1, 1_000)))).unwrap();
+    settle(&mut engine, &mut events).await;
+    let req: proto::ProtoOaNewOrderReq = decode(&next_trading(&mut mock).await).unwrap();
+    assert_eq!(req.ctid_trader_account_id, FOLLOWER);
+    assert_eq!(req.order_type(), ProtoOaOrderType::MarketRange);
+    assert_eq!(req.volume, LOT / 2);
+    assert_eq!((req.base_slippage_price, req.slippage_in_points), (Some(1.1), Some(30)));
+    assert_eq!((req.relative_stop_loss, req.relative_take_profit), (Some(200), Some(500)));
+    assert_eq!(req.label.as_deref(), Some("cpy:100"));
+
+    // 2. Follower fills 1.5 pips worse → absolute mode snaps SL/TP to the master's prices.
+    let fpos = position(555, LOT / 2, 1.10015, Some(1.09815), Some(1.10515), Some("cpy:100"));
+    mock.push.send(exec_event(FOLLOWER, Exec::OrderFilled, fpos.clone(), Some((ProtoOaOrderType::MarketRange, false)), Some((1.10015, 1_180)))).unwrap();
+    settle(&mut engine, &mut events).await;
+    let amend: proto::ProtoOaAmendPositionSltpReq = decode(&next_trading(&mut mock).await).unwrap();
+    assert_eq!((amend.position_id, amend.stop_loss, amend.take_profit), (555, Some(1.098), Some(1.105)));
+    let evs = drain(&mut out);
+    assert!(evs.iter().any(|e| matches!(e, EngineEvent::FollowerFilled { position_id: 555, latency_ms: Some(180), .. })), "{evs:?}");
+    assert!(actions(&evs).iter().all(|(m, _)| *m == Mode::Live));
+
+    // The amendment lands on the follower.
+    let mut fpos = position(555, LOT / 2, 1.10015, Some(1.098), Some(1.105), Some("cpy:100"));
+    mock.push.send(exec_event(FOLLOWER, Exec::OrderReplaced, fpos.clone(), None, None)).unwrap();
+    settle(&mut engine, &mut events).await;
+
+    // 3. Master closes half manually → follower closes half of its 0.50 lots.
+    let mut half = open.clone();
+    half.trade_data.volume = LOT / 2;
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, half, Some((ProtoOaOrderType::Market, true)), None)).unwrap();
+    settle(&mut engine, &mut events).await;
+    let close: proto::ProtoOaClosePositionReq = decode(&next_trading(&mut mock).await).unwrap();
+    assert_eq!((close.ctid_trader_account_id, close.position_id, close.volume), (FOLLOWER, 555, LOT / 4));
+
+    fpos.trade_data.volume = LOT / 4;
+    mock.push.send(exec_event(FOLLOWER, Exec::OrderFilled, fpos, Some((ProtoOaOrderType::Market, true)), None)).unwrap();
+    settle(&mut engine, &mut events).await;
+
+    // 4. Master SL hit → follower's remaining 0.25 lots closed.
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, closed(open), Some((ProtoOaOrderType::StopLossTakeProfit, true)), None)).unwrap();
+    settle(&mut engine, &mut events).await;
+    let close: proto::ProtoOaClosePositionReq = decode(&next_trading(&mut mock).await).unwrap();
+    assert_eq!((close.position_id, close.volume), (555, LOT / 4));
+
+    assert!(mock.trading.try_recv().is_err(), "no unexpected extra requests");
+}
+
+#[tokio::test]
+async fn live_mode_reports_rejected_orders() {
+    let (client, mut events, mut mock) = spawn_mock(HashMap::new(), true);
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::Live, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, position(100, LOT, 1.1, None, None, None), None, Some((1.1, 1)))).unwrap();
+    settle(&mut engine, &mut events).await;
+    let _ = next_trading(&mut mock).await;
+    let evs = drain(&mut out);
+    assert!(
+        evs.iter().any(|e| matches!(e, EngineEvent::ActionFailed { login: 5_100_002, error, .. } if error.contains("NOT_ENOUGH_MONEY"))),
+        "{evs:?}"
+    );
+}
+
+#[tokio::test]
+async fn small_copies_are_skipped_with_a_reason() {
+    let (client, mut events, mut mock) = spawn_mock(HashMap::new(), false);
+    let mut settings = FollowerSettings::new(5_100_002);
+    settings.multiplier = 0.001;
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::Live, &client, settings), out_tx).await.unwrap();
+
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, position(100, LOT, 1.1, None, None, None), None, Some((1.1, 1)))).unwrap();
+    settle(&mut engine, &mut events).await;
+    let evs = drain(&mut out);
+    assert!(evs.iter().any(|e| matches!(e, EngineEvent::Notice { message, .. } if message.contains("below the minimum"))), "{evs:?}");
+    assert!(mock.trading.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn connection_loss_stops_the_engine() {
+    let (client, mut events, mock) = spawn_mock(HashMap::new(), false);
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::DryRun, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    drop(mock); // server task ends when the push channel closes
+    let ev = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+    assert!(engine.handle(ev).await.is_err());
+}

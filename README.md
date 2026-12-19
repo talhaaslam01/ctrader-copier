@@ -6,8 +6,9 @@ Copies trades from one FTMO cTrader account (master) to others (followers) throu
 
 | Milestone | State |
 |---|---|
-| 1. Connectivity: OAuth, accounts, live event stream | **Built.** Needs a run against your FTMO accounts. |
-| 2–5. Copy engine, pending orders, reconnect, risk guards | Copy calculations (lots, SL/TP, TP levels, slippage) built and tested; order handling not started |
+| 1. Connectivity: OAuth, accounts, live event stream | Built. Sign-in and accounts confirmed on real accounts; trade events still to be recorded once markets open |
+| 2. Market copy engine (open, close, partial close, SL/TP, TP levels, break-even) | Built and tested against a fake server. **Runs in dry-run by default** |
+| 3–5. Pending orders, reconnect/missed trades, risk guards | Not started |
 | 6–7. Tauri GUI, installer | Not started |
 
 ## Layout
@@ -19,6 +20,7 @@ crates/copier-core   Open API client, OAuth, copy calculations (no UI)
   src/auth.rs        cTrader ID OAuth flow and token storage
   src/api.rs         Typed calls (accounts, trader, reconcile, symbols, …)
   src/copy/          Lot sizing, SL/TP absolute/relative, advanced TP scaling
+  src/engine/        Copy engine: classify master changes → plan → simulate (dry-run) or send (live)
 crates/copier-cli    Developer CLI (`copier`) used for the step-1 connection test
 docs/                Requirements
 ```
@@ -48,9 +50,22 @@ Each event is printed and also appended to `events-<login>.log` in the data dire
 
 The access token lives in `token.json` in the data directory and is refreshed automatically. If you buy a new FTMO account later, run `copier login` again to grant access to it.
 
+## Step 2: run the copier (dry-run)
+
+```sh
+copier init --master 5100001   # writes copier.toml (every other account becomes a follower)
+copier run                     # DRY-RUN: shows what it would do, sends nothing
+```
+
+`copier.toml` is in the data directory. It sets each follower's multiplier, `sl_tp_mode` (`relative` or `absolute`), `max_slippage_pips`, an optional `max_lots` cap and an optional `symbols` list.
+
+**Dry-run is the default and cannot be switched off from the settings file.** Sending real orders takes `copier run --live` *plus* typing the master login at the prompt.
+
+In dry-run, each master trade prints `DRY-RUN` lines describing exactly what the follower would receive. Activity is also appended to `copier.log`.
+
 ## Tests
 
 ```sh
-cargo test --workspace                                       # unit + mock-server tests (offline)
+cargo test --workspace                                       # unit, mock-server and engine tests (offline)
 cargo test -p copier-core --test live_smoke -- --ignored     # real TLS handshake with Spotware (no credentials needed)
 ```

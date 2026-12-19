@@ -5,8 +5,13 @@
 //!   copier login      – sign in with cTrader ID and store the token
 //!   copier accounts   – list granted accounts with balance and type
 //!   copier watch      – stream live execution events from an account
+//!
+//! Milestone 2 (copy engine):
+//!   copier init       – write copier.toml (master + followers)
+//!   copier run        – run the copier (DRY-RUN unless --live)
 
 mod display;
+mod run;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -43,6 +48,21 @@ enum Command {
         /// Account login number as shown in cTrader (e.g. your FTMO account number).
         account: i64,
     },
+    /// Create copier.toml: the given master plus every other account as a follower.
+    Init {
+        /// Login number of the master account.
+        #[arg(long)]
+        master: i64,
+        /// Overwrite an existing copier.toml.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Run the copier. Dry-run (nothing sent) unless --live is given.
+    Run {
+        /// Send real orders to follower accounts (asks for confirmation).
+        #[arg(long)]
+        live: bool,
+    },
 }
 
 #[tokio::main]
@@ -67,14 +87,16 @@ async fn main() -> Result<()> {
         Command::Login => login(&data_dir).await,
         Command::Accounts => accounts(&data_dir).await,
         Command::Watch { account } => watch(&data_dir, account).await,
+        Command::Init { master, force } => run::init(&data_dir, master, force).await,
+        Command::Run { live } => run::run(&data_dir, live).await,
     }
 }
 
-fn credentials() -> Result<AppCredentials> {
+pub(crate) fn credentials() -> Result<AppCredentials> {
     AppCredentials::from_env().context("missing Open API credentials – copy .env.example to .env and fill it in")
 }
 
-async fn connect_app(env: Environment, creds: &AppCredentials) -> Result<(Client, EventReceiver)> {
+pub(crate) async fn connect_app(env: Environment, creds: &AppCredentials) -> Result<(Client, EventReceiver)> {
     let (client, events) = Client::connect(env, ClientConfig::default())
         .await
         .with_context(|| format!("could not connect to {}", env.host()))?;
@@ -158,7 +180,7 @@ async fn login(data_dir: &std::path::Path) -> Result<()> {
 }
 
 /// Loads the stored token, refreshing it if it expires within a week.
-async fn token(data_dir: &std::path::Path, creds: &AppCredentials) -> Result<TokenSet> {
+pub(crate) async fn token(data_dir: &std::path::Path, creds: &AppCredentials) -> Result<TokenSet> {
     let store = TokenStore::new(data_dir);
     let token = store.load()?.ok_or_else(|| anyhow!("not signed in – run `copier login` first"))?;
     if token.expires_within(7 * 86_400, auth::unix_now()) {
@@ -171,7 +193,7 @@ async fn token(data_dir: &std::path::Path, creds: &AppCredentials) -> Result<Tok
     Ok(token)
 }
 
-async fn list_accounts(creds: &AppCredentials, token: &TokenSet) -> Result<Vec<AccountInfo>> {
+pub(crate) async fn list_accounts(creds: &AppCredentials, token: &TokenSet) -> Result<Vec<AccountInfo>> {
     let (client, _events) = connect_app(Environment::Demo, creds).await?;
     Ok(client.accounts(&token.access_token).await?)
 }

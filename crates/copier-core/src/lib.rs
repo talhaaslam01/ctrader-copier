@@ -7,6 +7,7 @@ pub mod client;
 pub mod codec;
 pub mod config;
 pub mod copy;
+pub mod engine;
 pub mod error;
 pub mod messages;
 pub mod proto;
