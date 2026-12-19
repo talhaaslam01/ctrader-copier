@@ -11,6 +11,7 @@ pub mod engine;
 pub mod error;
 pub mod messages;
 pub mod proto;
+pub mod session;
 
 pub use api::AccountInfo;
 pub use client::{Client, ClientConfig, EventReceiver};

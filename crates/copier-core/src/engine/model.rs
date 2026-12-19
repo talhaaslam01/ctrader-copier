@@ -16,7 +16,8 @@ pub fn parse_copy_label(label: &str) -> Option<i64> {
     label.strip_prefix(LABEL_PREFIX)?.parse().ok()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BreakEven {
     pub trigger_pips: i64,
     pub extra_pips: i64,

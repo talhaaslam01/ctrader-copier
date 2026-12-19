@@ -19,9 +19,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
-use copier_core::auth::{self, Scope, TokenSet, TokenStore};
+use copier_core::auth::{self, TokenSet, TokenStore};
 use copier_core::copy::SymbolSpec;
-use copier_core::{AccountInfo, AppCredentials, Client, ClientConfig, Environment, EventReceiver, ServerEvent, api};
+use copier_core::{AccountInfo, AppCredentials, Client, ClientConfig, Environment, EventReceiver, ServerEvent, api, session};
 use tokio::io::AsyncWriteExt;
 
 #[derive(Parser)]
@@ -83,7 +83,7 @@ async fn main() -> Result<()> {
     };
 
     match cli.command {
-        Command::Check => check().await,
+        Command::Check => check(&data_dir).await,
         Command::Login => login(&data_dir).await,
         Command::Accounts => accounts(&data_dir).await,
         Command::Watch { account } => watch(&data_dir, account).await,
@@ -92,23 +92,18 @@ async fn main() -> Result<()> {
     }
 }
 
-pub(crate) fn credentials() -> Result<AppCredentials> {
-    AppCredentials::from_env().context("missing Open API credentials – copy .env.example to .env and fill it in")
+pub(crate) fn credentials(data_dir: &std::path::Path) -> Result<AppCredentials> {
+    AppCredentials::load(data_dir).context("missing Open API credentials – copy .env.example to .env and fill it in")
 }
 
 pub(crate) async fn connect_app(env: Environment, creds: &AppCredentials) -> Result<(Client, EventReceiver)> {
-    let (client, events) = Client::connect(env, ClientConfig::default())
+    session::connect_app(env, creds)
         .await
-        .with_context(|| format!("could not connect to {}", env.host()))?;
-    client
-        .authorize_application(creds)
-        .await
-        .with_context(|| format!("application authorization failed on {env} – check CTRADER_CLIENT_ID/SECRET"))?;
-    Ok((client, events))
+        .with_context(|| format!("could not connect/authorize on {} – check your client ID and secret", env.host()))
 }
 
-async fn check() -> Result<()> {
-    let creds = credentials()?;
+async fn check(data_dir: &std::path::Path) -> Result<()> {
+    let creds = credentials(data_dir)?;
     for env in [Environment::Demo, Environment::Live] {
         let (client, _events) = Client::connect(env, ClientConfig::default()).await?;
         let version = client.version().await?;
@@ -126,25 +121,18 @@ async fn check() -> Result<()> {
 }
 
 async fn login(data_dir: &std::path::Path) -> Result<()> {
-    let creds = credentials()?;
-    let url = auth::authorize_url(&creds, Scope::Trading);
-
-    // Bind before opening the browser so the redirect can't race us.
-    let listener = match auth::loopback_target(&creds.redirect_uri) {
-        Some((addr, path)) => match tokio::net::TcpListener::bind(&addr).await {
-            Ok(l) => Some((l, path)),
-            Err(e) => {
-                eprintln!("⚠ could not listen on {addr} ({e}); falling back to pasting the URL");
-                None
-            }
-        },
-        None => None,
-    };
+    let creds = credentials(data_dir)?;
+    let pending = auth::begin_login(&creds).await;
+    let url = pending.url.clone();
+    if let Some(e) = &pending.listener_error {
+        eprintln!("⚠ {e}; falling back to pasting the URL");
+    }
+    let listening = pending.captures_redirect();
 
     println!("Opening the cTrader ID sign-in page. If it doesn't open, visit:\n\n  {url}\n");
     let _ = open::that_detached(url.as_str());
     println!("Grant access to ALL the FTMO accounts you want to copy between.");
-    if listener.is_some() {
+    if listening {
         println!("Waiting for the redirect… (or paste the URL you were redirected to and press Enter)");
     } else {
         println!("After allowing access, paste the full URL you were redirected to and press Enter:");
@@ -155,12 +143,9 @@ async fn login(data_dir: &std::path::Path) -> Result<()> {
         std::io::stdin().read_line(&mut line).map(|_| line)
     });
     let code = tokio::time::timeout(Duration::from_secs(600), async {
-        match listener {
-            Some((l, path)) => tokio::select! {
-                code = auth::receive_code_on_loopback(l, &path) => Ok(code?),
-                line = pasted => auth::extract_code(&line??).map_err(Into::into),
-            },
-            None => auth::extract_code(&pasted.await??).map_err(anyhow::Error::from),
+        tokio::select! {
+            code = pending.wait_for_code() => Ok::<_, anyhow::Error>(code?),
+            line = pasted => Ok(auth::extract_code(&line??)?),
         }
     })
     .await
@@ -181,25 +166,15 @@ async fn login(data_dir: &std::path::Path) -> Result<()> {
 
 /// Loads the stored token, refreshing it if it expires within a week.
 pub(crate) async fn token(data_dir: &std::path::Path, creds: &AppCredentials) -> Result<TokenSet> {
-    let store = TokenStore::new(data_dir);
-    let token = store.load()?.ok_or_else(|| anyhow!("not signed in – run `copier login` first"))?;
-    if token.expires_within(7 * 86_400, auth::unix_now()) {
-        println!("Refreshing access token…");
-        let http = auth::http_client();
-        let fresh = auth::refresh(&http, creds, &token.refresh_token).await.context("token refresh failed – run `copier login`")?;
-        store.save(&fresh)?;
-        return Ok(fresh);
-    }
-    Ok(token)
+    session::valid_token(data_dir, creds).await.context("not signed in or token refresh failed – run `copier login`")
 }
 
 pub(crate) async fn list_accounts(creds: &AppCredentials, token: &TokenSet) -> Result<Vec<AccountInfo>> {
-    let (client, _events) = connect_app(Environment::Demo, creds).await?;
-    Ok(client.accounts(&token.access_token).await?)
+    Ok(session::list_accounts(creds, token).await?)
 }
 
 async fn accounts(data_dir: &std::path::Path) -> Result<()> {
-    let creds = credentials()?;
+    let creds = credentials(data_dir)?;
     let token = token(data_dir, &creds).await?;
     let list = list_accounts(&creds, &token).await?;
     if list.is_empty() {
@@ -240,7 +215,7 @@ async fn accounts(data_dir: &std::path::Path) -> Result<()> {
 }
 
 async fn watch(data_dir: &std::path::Path, login: i64) -> Result<()> {
-    let creds = credentials()?;
+    let creds = credentials(data_dir)?;
     let token = token(data_dir, &creds).await?;
     let list = list_accounts(&creds, &token).await?;
     let acc = list

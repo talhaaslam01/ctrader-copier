@@ -1,7 +1,7 @@
 //! Endpoints, credentials and on-disk locations.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 
@@ -39,7 +39,7 @@ impl fmt::Display for Environment {
 }
 
 /// Open API application credentials from <https://openapi.ctrader.com/apps>.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AppCredentials {
     pub client_id: String,
     pub client_secret: String,
@@ -63,12 +63,55 @@ pub const ENV_CLIENT_SECRET: &str = "CTRADER_CLIENT_SECRET";
 pub const ENV_REDIRECT_URI: &str = "CTRADER_REDIRECT_URI";
 /// Overrides the data directory (tokens, logs, database).
 pub const ENV_DATA_DIR: &str = "CTRADER_COPIER_DATA_DIR";
+/// Credentials saved by the desktop app, in the data directory.
+pub const CREDENTIALS_FILE: &str = "credentials.json";
 
 impl AppCredentials {
     /// Reads credentials from `CTRADER_CLIENT_ID`, `CTRADER_CLIENT_SECRET` and
     /// `CTRADER_REDIRECT_URI`.
     pub fn from_env() -> Result<Self> {
         Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    /// Environment variables (CLI / `.env`) if they are all set, otherwise
+    /// `credentials.json` in the data directory (saved by the desktop app).
+    pub fn load(data_dir: &Path) -> Result<Self> {
+        let any_env = [ENV_CLIENT_ID, ENV_CLIENT_SECRET, ENV_REDIRECT_URI].iter().any(|k| std::env::var_os(k).is_some());
+        if any_env {
+            return Self::from_env();
+        }
+        Self::load_file(data_dir)?.ok_or_else(|| {
+            Error::Config("Open API credentials are not configured (enter them in Settings, or set them in .env)".into())
+        })
+    }
+
+    pub fn load_file(data_dir: &Path) -> Result<Option<Self>> {
+        match std::fs::read_to_string(data_dir.join(CREDENTIALS_FILE)) {
+            Ok(text) => {
+                let creds: Self = serde_json::from_str(&text)?;
+                creds.validate()?;
+                Ok(Some(creds))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Saves to `credentials.json` (owner-only permissions on Unix).
+    pub fn save(&self, data_dir: &Path) -> Result<()> {
+        self.validate()?;
+        write_private_file(&data_dir.join(CREDENTIALS_FILE), &serde_json::to_vec_pretty(self)?)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let field = |name: &str, v: &str| {
+            if v.trim().is_empty() { Err(Error::Config(format!("{name} is empty"))) } else { Ok(()) }
+        };
+        field("client ID", &self.client_id)?;
+        field("client secret", &self.client_secret)?;
+        field("redirect URI", &self.redirect_uri)?;
+        url::Url::parse(&self.redirect_uri).map_err(|e| Error::Config(format!("redirect URI is not a valid URL: {e}")))?;
+        Ok(())
     }
 
     fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
@@ -87,6 +130,22 @@ impl AppCredentials {
             .map_err(|e| Error::Config(format!("{ENV_REDIRECT_URI} is not a valid URL: {e}")))?;
         Ok(creds)
     }
+}
+
+/// Writes a file atomically (temp file + rename) with owner-only permissions on Unix.
+pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 /// Directory for tokens, logs and the local database.
@@ -135,6 +194,29 @@ mod tests {
         ]))
         .unwrap_err();
         assert!(err.to_string().contains(ENV_REDIRECT_URI));
+    }
+
+    #[test]
+    fn credentials_file_roundtrip_and_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(AppCredentials::load_file(dir.path()).unwrap(), None);
+        let creds = AppCredentials {
+            client_id: "id".into(),
+            client_secret: "secret".into(),
+            redirect_uri: "http://127.0.0.1:5899/callback".into(),
+        };
+        creds.save(dir.path()).unwrap();
+        assert_eq!(AppCredentials::load_file(dir.path()).unwrap(), Some(creds.clone()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join(CREDENTIALS_FILE)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let bad = AppCredentials { redirect_uri: "nope".into(), ..creds.clone() };
+        assert!(bad.save(dir.path()).is_err());
+        let empty = AppCredentials { client_secret: " ".into(), ..creds };
+        assert!(empty.validate().unwrap_err().to_string().contains("client secret"));
     }
 
     #[test]

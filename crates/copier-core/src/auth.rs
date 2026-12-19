@@ -260,6 +260,45 @@ pub async fn receive_code_on_loopback(listener: TcpListener, expected_path: &str
     }
 }
 
+/// A sign-in started with [`begin_login`]: open [`url`](Self::url) in a
+/// browser, then either [`wait_for_code`](Self::wait_for_code) (local redirect
+/// URI) or let the user paste the redirected URL into [`extract_code`].
+pub struct PendingLogin {
+    pub url: Url,
+    listener: Option<(TcpListener, String)>,
+    /// Why the local listener could not be started, if it couldn't.
+    pub listener_error: Option<String>,
+}
+
+impl PendingLogin {
+    /// True if the redirect will be captured automatically.
+    pub fn captures_redirect(&self) -> bool {
+        self.listener.is_some()
+    }
+
+    /// Waits for the browser redirect. Never completes if there is no local listener.
+    pub async fn wait_for_code(self) -> Result<String> {
+        match self.listener {
+            Some((listener, path)) => receive_code_on_loopback(listener, &path).await,
+            None => std::future::pending().await,
+        }
+    }
+}
+
+/// Prepares a sign-in: builds the consent URL and, for a local redirect URI,
+/// starts listening *before* the browser opens so the redirect can't be missed.
+pub async fn begin_login(creds: &AppCredentials) -> PendingLogin {
+    let url = authorize_url(creds, Scope::Trading);
+    let (listener, listener_error) = match loopback_target(&creds.redirect_uri) {
+        Some((addr, path)) => match TcpListener::bind(&addr).await {
+            Ok(l) => (Some((l, path)), None),
+            Err(e) => (None, Some(format!("could not listen on {addr}: {e}"))),
+        },
+        None => (None, None),
+    };
+    PendingLogin { url, listener, listener_error }
+}
+
 /// Stores the token set as JSON in the data directory.
 #[derive(Debug, Clone)]
 pub struct TokenStore {
@@ -285,18 +324,15 @@ impl TokenStore {
 
     /// Writes atomically (temp file + rename) and, on Unix, with 0600 permissions.
     pub fn save(&self, token: &TokenSet) -> Result<()> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
+        crate::config::write_private_file(&self.path, &serde_json::to_vec_pretty(token)?)
+    }
+
+    /// Deletes the stored token (sign out).
+    pub fn clear(&self) -> Result<()> {
+        match std::fs::remove_file(&self.path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
         }
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(token)?)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-        }
-        std::fs::rename(&tmp, &self.path)?;
-        Ok(())
     }
 }
 
@@ -385,6 +421,18 @@ mod tests {
         assert_eq!(server.await.unwrap().unwrap(), "XYZ789");
     }
 
+    #[tokio::test]
+    async fn begin_login_listens_only_for_local_redirects() {
+        let remote = begin_login(&creds("https://example.com/cb")).await;
+        assert!(!remote.captures_redirect());
+        assert!(remote.listener_error.is_none());
+        assert_eq!(remote.url.host_str(), Some("id.ctrader.com"));
+
+        // Port 0 = any free port, so the test never collides with a real listener.
+        let local = begin_login(&creds("http://127.0.0.1:0/callback")).await;
+        assert!(local.captures_redirect(), "{:?}", local.listener_error);
+    }
+
     #[test]
     fn token_store_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
@@ -393,6 +441,10 @@ mod tests {
         let t = TokenSet { access_token: "a".into(), refresh_token: "r".into(), expires_at: 5 };
         store.save(&t).unwrap();
         assert_eq!(store.load().unwrap(), Some(t));
+        store.clear().unwrap();
+        assert!(store.load().unwrap().is_none());
+        store.clear().unwrap(); // clearing twice is fine
+        store.save(&TokenSet { access_token: "a".into(), refresh_token: "r".into(), expires_at: 5 }).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

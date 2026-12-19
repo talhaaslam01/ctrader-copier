@@ -1,17 +1,17 @@
 //! `copier init` and `copier run`.
 
-use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 use copier_core::engine::planner::NoticeKind;
 use copier_core::engine::settings::{CopierSettings, FollowerSettings};
-use copier_core::engine::{Engine, EngineEvent, EngineSetup, FollowerAccount, Mode};
-use copier_core::{AccountInfo, Environment, ServerEvent};
+use copier_core::engine::{Engine, EngineEvent, EngineSetup, FollowerAccount, Mode, runner};
+use copier_core::session::Session;
+use copier_core::AccountInfo;
 use tokio::sync::mpsc;
 
-use crate::{connect_app, credentials, display, list_accounts, token};
+use crate::{credentials, display, list_accounts, token};
 
 /// Writes `copier.toml` with `master` and every other granted account as a follower.
 pub async fn init(data_dir: &Path, master: i64, force: bool) -> Result<()> {
@@ -19,7 +19,7 @@ pub async fn init(data_dir: &Path, master: i64, force: bool) -> Result<()> {
     if path.exists() && !force {
         bail!("{} already exists (use --force to overwrite)", path.display());
     }
-    let creds = credentials()?;
+    let creds = credentials(data_dir)?;
     let token = token(data_dir, &creds).await?;
     let accounts = list_accounts(&creds, &token).await?;
     if !accounts.iter().any(|a| a.trader_login == Some(master)) {
@@ -46,7 +46,7 @@ pub async fn init(data_dir: &Path, master: i64, force: bool) -> Result<()> {
 
 pub async fn run(data_dir: &Path, live: bool) -> Result<()> {
     let settings = CopierSettings::load(data_dir)?;
-    let creds = credentials()?;
+    let creds = credentials(data_dir)?;
     let token = token(data_dir, &creds).await?;
     let accounts = list_accounts(&creds, &token).await?;
     let find = |login: i64| -> Result<AccountInfo> {
@@ -69,38 +69,13 @@ pub async fn run(data_dir: &Path, live: bool) -> Result<()> {
 
     let mode = if live { confirm_live(settings.master)? } else { Mode::DryRun };
 
-    // One connection per environment; every account authorized on its own.
-    let mut env_clients = HashMap::new();
-    let (merged_tx, mut merged) = mpsc::unbounded_channel::<ServerEvent>();
-    let mut needed: Vec<Environment> = std::iter::once(master.environment()).chain(followers.iter().map(|(a, _)| a.environment())).collect();
-    needed.dedup();
-    for env in needed {
-        if env_clients.contains_key(&env) {
-            continue;
-        }
-        let (client, mut events) = connect_app(env, &creds).await?;
-        let tx = merged_tx.clone();
-        tokio::spawn(async move {
-            while let Some(ev) = events.recv().await {
-                if tx.send(ev).is_err() {
-                    break;
-                }
-            }
-        });
-        env_clients.insert(env, client);
+    let mut all = vec![master.clone()];
+    all.extend(followers.iter().map(|(a, _)| a.clone()));
+    let session = Session::open(&creds, &token, &all).await.context("connecting the accounts")?;
+    for w in &session.warnings {
+        eprintln!("⚠ {w}");
     }
-    let mut clients = HashMap::new();
-    for acc in std::iter::once(&master).chain(followers.iter().map(|(a, _)| a)) {
-        let client = env_clients[&acc.environment()].clone();
-        client
-            .authorize_account(acc.ctid_trader_account_id, &token.access_token)
-            .await
-            .with_context(|| format!("authorizing {}", acc.label()))?;
-        if let Err(e) = client.subscribe_all_execution_events(acc.ctid_trader_account_id).await {
-            eprintln!("⚠ {}: extended execution events unavailable ({e})", acc.label());
-        }
-        clients.insert(acc.ctid_trader_account_id, client);
-    }
+    let Session { clients, events, .. } = session;
 
     let setup = EngineSetup {
         mode,
@@ -127,18 +102,13 @@ pub async fn run(data_dir: &Path, live: bool) -> Result<()> {
 
     banner(mode);
     println!("Activity is also appended to {}. Press Ctrl+C to stop.\n", log_path.display());
-    let mut engine = Engine::start(setup, out_tx).await?;
+    let engine = Engine::start(setup, out_tx).await?;
 
-    let result = loop {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => break Ok(()),
-            ev = merged.recv() => match ev {
-                Some(ev) => if let Err(e) = engine.handle(ev).await { break Err(e) },
-                None => break Err(copier_core::Error::ConnectionClosed),
-            },
-        }
-    };
-    drop(engine);
+    let result = runner::spawn(engine, events, None)
+        .run_until(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await;
     let _ = printer.await;
     result.context("copier stopped (automatic reconnect comes in milestone 4)")?;
     println!("Stopped.");
@@ -198,6 +168,6 @@ fn format_event(ev: &EngineEvent) -> String {
             "[{ts}] FILLED   {login}  #{position_id} (copy of master #{master_position_id}){}",
             latency_ms.map_or(String::new(), |ms| format!(", {ms} ms after master"))
         ),
-        EngineEvent::Warning(msg) => format!("[{ts}] WARN     {msg}"),
+        EngineEvent::Warning { message } => format!("[{ts}] WARN     {message}"),
     }
 }

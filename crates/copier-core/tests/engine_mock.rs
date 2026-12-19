@@ -7,7 +7,7 @@ use std::time::Duration;
 use copier_core::codec::OpenApiCodec;
 use copier_core::copy::SlTpMode;
 use copier_core::engine::settings::FollowerSettings;
-use copier_core::engine::{Engine, EngineEvent, EngineSetup, FollowerAccount, Mode};
+use copier_core::engine::{Engine, EngineEvent, EngineSetup, EngineSnapshot, FollowerAccount, Mode, runner};
 use copier_core::messages::{OaMessage, decode, envelope};
 use copier_core::proto::{self, ProtoMessage, ProtoOaExecutionType as Exec, ProtoOaOrderType, ProtoOaPositionStatus};
 use copier_core::{Client, ClientConfig, EventReceiver};
@@ -315,4 +315,52 @@ async fn connection_loss_stops_the_engine() {
     drop(mock); // server task ends when the push channel closes
     let ev = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
     assert!(engine.handle(ev).await.is_err());
+}
+
+#[tokio::test]
+async fn runner_publishes_snapshots_and_stops_cleanly() {
+    let (client, events, mock) = spawn_mock(HashMap::new(), false);
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    let engine = Engine::start(setup(Mode::DryRun, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    let (snap_tx, mut snaps) = tokio::sync::watch::channel(EngineSnapshot::default());
+    let handle = runner::spawn(engine, events, Some(snap_tx));
+
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, position(100, LOT, 1.1, Some(1.098), None, None), None, Some((1.1, 1)))).unwrap();
+    let snap = tokio::time::timeout(Duration::from_secs(2), snaps.wait_for(|s| !s.master.is_empty()))
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+    assert_eq!(snap.mode, Mode::DryRun);
+    assert_eq!(snap.master[0].position_id, 100);
+    assert_eq!(snap.master[0].symbol, "EURUSD");
+    assert_eq!(snap.master[0].lots, 1.0);
+    assert_eq!(snap.followers.len(), 1);
+    assert!(snap.followers[0].simulated);
+    assert_eq!(snap.followers[0].copied_from, Some(100));
+    assert_eq!(snap.followers[0].login, 5_100_002);
+
+    handle.stop();
+    tokio::time::timeout(Duration::from_secs(2), handle.join()).await.unwrap().unwrap();
+    assert!(mock.trading.is_empty(), "dry-run");
+}
+
+#[tokio::test]
+async fn run_until_stops_on_signal_and_reports_connection_loss() {
+    // Clean stop when the signal fires.
+    let (client, events, _mock) = spawn_mock(HashMap::new(), false);
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    let engine = Engine::start(setup(Mode::DryRun, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    let result = runner::spawn(engine, events, None).run_until(tokio::time::sleep(Duration::from_millis(50))).await;
+    assert!(result.is_ok());
+
+    // Engine ends by itself with an error when the server goes away.
+    let (client, events, mock) = spawn_mock(HashMap::new(), false);
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    let engine = Engine::start(setup(Mode::DryRun, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    drop(mock);
+    let result = tokio::time::timeout(Duration::from_secs(2), runner::spawn(engine, events, None).run_until(std::future::pending()))
+        .await
+        .unwrap();
+    assert!(result.is_err());
 }

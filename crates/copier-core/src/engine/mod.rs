@@ -10,6 +10,7 @@ pub mod classify;
 pub mod executor;
 pub mod model;
 pub mod planner;
+pub mod runner;
 pub mod settings;
 
 use std::collections::HashMap;
@@ -31,7 +32,8 @@ use planner::{Action, FollowerView, NoticeKind, Plan};
 use settings::FollowerSettings;
 
 /// Whether follower actions are simulated or sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Mode {
     /// Log what would be done; never send a trading request.
     #[default]
@@ -59,7 +61,8 @@ pub struct EngineSetup {
 }
 
 /// What the engine reports to the CLI/GUI.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum EngineEvent {
     Started { mode: Mode, master_login: i64, followers: Vec<i64>, master_positions: usize, linked_positions: usize },
     MasterChange { description: String },
@@ -68,7 +71,43 @@ pub enum EngineEvent {
     ActionFailed { login: i64, description: String, error: String },
     Notice { login: i64, kind: NoticeKind, message: String },
     FollowerFilled { login: i64, master_position_id: i64, position_id: i64, latency_ms: Option<i64> },
-    Warning(String),
+    Warning { message: String },
+}
+
+/// A position as shown in the UI.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PositionView {
+    pub login: i64,
+    pub position_id: i64,
+    /// Dry-run copy that only exists in the simulation.
+    pub simulated: bool,
+    pub symbol: String,
+    pub side: Side,
+    pub lots: f64,
+    pub entry: Option<f64>,
+    pub stop_loss: Option<f64>,
+    pub take_profit: Option<f64>,
+    pub tp_levels: Vec<TpLevelView>,
+    pub break_even: Option<model::BreakEven>,
+    pub trailing: bool,
+    /// For follower positions: the master position they copy.
+    pub copied_from: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct TpLevelView {
+    pub price: f64,
+    pub lots: f64,
+}
+
+/// Positions known to the engine.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineSnapshot {
+    pub mode: Mode,
+    pub master: Vec<PositionView>,
+    pub followers: Vec<PositionView>,
 }
 
 pub struct Engine {
@@ -129,10 +168,10 @@ impl Engine {
                     engine.book.upsert(snap);
                     linked += 1;
                 } else {
-                    engine.emit(EngineEvent::Warning(format!(
+                    engine.warn(format!(
                         "follower {} position #{} copies master #{mid}, which is no longer open (left untouched)",
                         f.login, snap.position_id
-                    )));
+                    ));
                 }
             }
             engine.catalog.ensure_specs(&client, f.account_id, &symbols).await?;
@@ -147,15 +186,44 @@ impl Engine {
             linked_positions: linked,
         });
         if uncopied > 0 {
-            engine.emit(EngineEvent::Warning(format!(
+            engine.warn(format!(
                 "{uncopied} master position(s) were already open without copies; they are tracked but not copied"
-            )));
+            ));
         }
         Ok(engine)
     }
 
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// Current master positions and their follower copies, for display.
+    pub fn snapshot(&self) -> EngineSnapshot {
+        let mut master: Vec<PositionView> = self.master.positions().map(|p| self.position_view(p)).collect();
+        master.sort_by_key(|p| p.position_id);
+        let mut followers: Vec<PositionView> = self.book.all().map(|p| self.position_view(p)).collect();
+        followers.sort_by_key(|p| (p.login, p.position_id));
+        EngineSnapshot { mode: self.mode, master, followers }
+    }
+
+    fn position_view(&self, p: &PositionSnapshot) -> PositionView {
+        let spec = self.catalog.spec(p.account_id, p.symbol_id);
+        let lots = |v: i64| spec.map_or(v as f64 / 100.0, |s| s.volume_to_lots(v));
+        PositionView {
+            login: self.login(p.account_id),
+            position_id: p.position_id,
+            simulated: p.position_id < 0,
+            symbol: self.symbol_label(p.account_id, p.symbol_id),
+            side: p.side,
+            lots: lots(p.volume),
+            entry: p.entry,
+            stop_loss: p.protection.stop_loss,
+            take_profit: p.protection.take_profit,
+            tp_levels: p.protection.tp_levels.iter().map(|l| TpLevelView { price: l.price, lots: lots(l.volume) }).collect(),
+            break_even: p.protection.break_even,
+            trailing: p.protection.trailing,
+            copied_from: p.copied_from(),
+        }
     }
 
     /// Processes events until the connection drops or the stream ends.
@@ -174,19 +242,19 @@ impl Engine {
             ServerEvent::Execution(e) if self.is_follower(e.ctid_trader_account_id) => self.on_follower(&e).await,
             ServerEvent::OrderError(e) if self.is_follower(e.ctid_trader_account_id) => {
                 let login = self.login(e.ctid_trader_account_id);
-                self.emit(EngineEvent::Warning(format!(
+                self.warn(format!(
                     "follower {login}: order error {}: {}",
                     e.error_code,
                     e.description.unwrap_or_default()
-                )));
+                ));
                 Ok(())
             }
             ServerEvent::ConnectionLost { reason } => {
-                self.emit(EngineEvent::Warning(format!("connection lost: {reason}")));
+                self.warn(format!("connection lost: {reason}"));
                 Err(Error::ConnectionClosed)
             }
             ServerEvent::ClientDisconnected(e) => {
-                self.emit(EngineEvent::Warning(format!("disconnected by cTrader: {}", e.reason.unwrap_or_default())));
+                self.warn(format!("disconnected by cTrader: {}", e.reason.unwrap_or_default()));
                 Err(Error::ConnectionClosed)
             }
             ServerEvent::AccountsTokenInvalidated(e)
@@ -195,7 +263,7 @@ impl Engine {
                 Err(Error::Auth(format!("access token invalidated: {}", e.reason.unwrap_or_default())))
             }
             ServerEvent::AccountDisconnected(e) if e.ctid_trader_account_id == self.master_id || self.is_follower(e.ctid_trader_account_id) => {
-                self.emit(EngineEvent::Warning(format!("account {} session ended", self.login(e.ctid_trader_account_id))));
+                self.warn(format!("account {} session ended", self.login(e.ctid_trader_account_id)));
                 Err(Error::ConnectionClosed)
             }
             _ => Ok(()),
@@ -354,6 +422,10 @@ impl Engine {
         self.emit(EngineEvent::Action { mode, login: self.login(action.account_id()), description: self.describe(action) });
     }
 
+    fn warn(&self, message: String) {
+        self.emit(EngineEvent::Warning { message });
+    }
+
     fn emit(&self, event: EngineEvent) {
         let _ = self.out.send(event);
     }
@@ -367,7 +439,7 @@ impl Engine {
     async fn ensure_spec(&mut self, account_id: i64, symbol_id: i64) {
         let Some(client) = self.clients.get(&account_id).cloned() else { return };
         if let Err(e) = self.catalog.ensure_specs(&client, account_id, &[symbol_id]).await {
-            self.emit(EngineEvent::Warning(format!("could not load symbol {symbol_id} for account {account_id}: {e}")));
+            self.warn(format!("could not load symbol {symbol_id} for account {account_id}: {e}"));
         }
     }
 
@@ -533,4 +605,23 @@ fn protection_summary(p: &Protection) -> String {
         s.push_str(" trailing");
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_serialize_with_a_type_tag_and_camel_case() {
+        let ev = EngineEvent::Action { mode: Mode::DryRun, login: 7, description: "OPEN".into() };
+        assert_eq!(
+            serde_json::to_value(&ev).unwrap(),
+            serde_json::json!({"type": "action", "mode": "dryRun", "login": 7, "description": "OPEN"})
+        );
+        let ev = EngineEvent::FollowerFilled { login: 7, master_position_id: 1, position_id: 2, latency_ms: Some(180) };
+        assert_eq!(serde_json::to_value(&ev).unwrap()["latencyMs"], 180);
+        let ev = EngineEvent::Notice { login: 7, kind: NoticeKind::Skipped, message: "x".into() };
+        assert_eq!(serde_json::to_value(&ev).unwrap()["kind"], "skipped");
+        assert_eq!(serde_json::to_value(EngineEvent::Warning { message: "w".into() }).unwrap()["type"], "warning");
+    }
 }
