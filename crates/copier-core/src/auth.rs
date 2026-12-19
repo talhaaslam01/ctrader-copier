@@ -1,0 +1,403 @@
+//! OAuth 2 authorization-code flow for cTrader ID, plus token storage.
+//!
+//! Flow: open [`authorize_url`] in a browser → user grants access to their
+//! accounts → cTrader redirects to the app's redirect URI with `?code=…` →
+//! [`exchange_code`] turns the code into an access + refresh token.
+//!
+//! If the redirect URI points to `localhost`/`127.0.0.1`, [`receive_code_on_loopback`]
+//! captures the redirect automatically; otherwise the user pastes the URL they
+//! were redirected to and [`extract_code`] pulls the code out of it.
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use url::Url;
+
+use crate::config::AppCredentials;
+use crate::error::{Error, Result};
+
+pub const AUTHORIZE_URL: &str = "https://id.ctrader.com/my/settings/openapi/grantingaccess/";
+pub const TOKEN_URL: &str = "https://openapi.ctrader.com/apps/token";
+
+/// Requested permission level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Read-only access to account data.
+    Accounts,
+    /// Account data plus trading. Required for followers.
+    Trading,
+}
+
+impl Scope {
+    fn as_str(self) -> &'static str {
+        match self {
+            Scope::Accounts => "accounts",
+            Scope::Trading => "trading",
+        }
+    }
+}
+
+/// The cTrader ID consent page URL to open in a browser.
+pub fn authorize_url(creds: &AppCredentials, scope: Scope) -> Url {
+    let mut url = Url::parse(AUTHORIZE_URL).expect("valid constant URL");
+    url.query_pairs_mut()
+        .append_pair("client_id", &creds.client_id)
+        .append_pair("redirect_uri", &creds.redirect_uri)
+        .append_pair("scope", scope.as_str())
+        .append_pair("product", "web");
+    url
+}
+
+/// Access and refresh token for a cTrader ID.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TokenSet {
+    pub access_token: String,
+    pub refresh_token: String,
+    /// Unix seconds when the access token expires.
+    pub expires_at: i64,
+}
+
+impl std::fmt::Debug for TokenSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenSet").field("expires_at", &self.expires_at).finish_non_exhaustive()
+    }
+}
+
+impl TokenSet {
+    /// True if the access token expires within `secs` seconds of `now`.
+    pub fn expires_within(&self, secs: i64, now: i64) -> bool {
+        self.expires_at - now <= secs
+    }
+}
+
+/// Current Unix time in seconds.
+pub fn unix_now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TokenResponse {
+    access_token: Option<String>,
+    refresh_token: Option<String>,
+    expires_in: Option<i64>,
+    error_code: Option<String>,
+    description: Option<String>,
+}
+
+/// Parses the JSON body returned by the token endpoint.
+pub fn parse_token_response(body: &str, now: i64) -> Result<TokenSet> {
+    let res: TokenResponse = serde_json::from_str(body)
+        .map_err(|e| Error::Auth(format!("unexpected token response ({e}): {}", truncate(body, 200))))?;
+    if let Some(code) = res.error_code {
+        return Err(Error::Auth(format!("{code}: {}", res.description.unwrap_or_default())));
+    }
+    match (res.access_token, res.refresh_token) {
+        (Some(access_token), Some(refresh_token)) if !access_token.is_empty() => Ok(TokenSet {
+            access_token,
+            refresh_token,
+            expires_at: now + res.expires_in.unwrap_or(2_628_000),
+        }),
+        _ => Err(Error::Auth(format!("token response missing tokens: {}", truncate(body, 200)))),
+    }
+}
+
+/// HTTP client for the token endpoint.
+pub fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .user_agent(concat!("ctrader-copier/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .expect("static HTTP client configuration is valid")
+}
+
+/// Exchanges an authorization code for tokens.
+pub async fn exchange_code(http: &reqwest::Client, creds: &AppCredentials, code: &str) -> Result<TokenSet> {
+    token_request(
+        http,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", &creds.redirect_uri),
+            ("client_id", &creds.client_id),
+            ("client_secret", &creds.client_secret),
+        ],
+    )
+    .await
+}
+
+/// Gets a new access token with the refresh token. The old access token stops
+/// working, so every account session must be re-authorized afterwards.
+pub async fn refresh(http: &reqwest::Client, creds: &AppCredentials, refresh_token: &str) -> Result<TokenSet> {
+    token_request(
+        http,
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("client_id", &creds.client_id),
+            ("client_secret", &creds.client_secret),
+        ],
+    )
+    .await
+}
+
+async fn token_request(http: &reqwest::Client, params: &[(&str, &str)]) -> Result<TokenSet> {
+    let mut url = Url::parse(TOKEN_URL).expect("valid constant URL");
+    url.query_pairs_mut().extend_pairs(params);
+    let body = http
+        .get(url)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .await?
+        .text()
+        .await?;
+    parse_token_response(&body, unix_now())
+}
+
+/// Accepts either a bare authorization code or the full URL the browser was
+/// redirected to, and returns the code.
+pub fn extract_code(input: &str) -> Result<String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err(Error::Auth("no authorization code given".into()));
+    }
+    match Url::parse(input) {
+        Ok(url) => code_from_query(&url),
+        Err(_) if !input.contains(['?', '&', ' ', '/']) => Ok(input.to_owned()),
+        Err(e) => Err(Error::Auth(format!("could not read the pasted URL: {e}"))),
+    }
+}
+
+fn code_from_query(url: &Url) -> Result<String> {
+    let mut code = None;
+    let mut error = None;
+    for (k, v) in url.query_pairs() {
+        match &*k {
+            "code" => code = Some(v.into_owned()),
+            "error" | "error_description" => error = Some(v.into_owned()),
+            _ => {}
+        }
+    }
+    match (code, error) {
+        (Some(code), _) if !code.is_empty() => Ok(code),
+        (_, Some(err)) => Err(Error::Auth(format!("cTrader ID returned an error: {err}"))),
+        _ => Err(Error::Auth("redirect URL has no `code` parameter".into())),
+    }
+}
+
+/// If the redirect URI is a plain-HTTP loopback address, returns the
+/// `host:port` to listen on and the expected callback path.
+pub fn loopback_target(redirect_uri: &str) -> Option<(String, String)> {
+    let url = Url::parse(redirect_uri).ok()?;
+    if url.scheme() != "http" {
+        return None;
+    }
+    let host = url.host_str()?;
+    if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+        return None;
+    }
+    let bind_host = if host == "[::1]" { "[::1]" } else { "127.0.0.1" };
+    let port = url.port_or_known_default()?;
+    Some((format!("{bind_host}:{port}"), url.path().to_owned()))
+}
+
+const SUCCESS_PAGE: &str = "<!doctype html><meta charset=utf-8><title>cTrader Copier</title>\
+<body style=\"font-family:system-ui;background:#0f1115;color:#e6e6e6;display:grid;place-items:center;height:100vh;margin:0\">\
+<div style=\"text-align:center\"><h2>Signed in to cTrader</h2><p>You can close this tab and return to the copier.</p></div>";
+
+/// Waits for the browser redirect on a loopback listener and returns the code.
+/// Requests to other paths (e.g. `/favicon.ico`) are answered with 404 and ignored.
+pub async fn receive_code_on_loopback(listener: TcpListener, expected_path: &str) -> Result<String> {
+    loop {
+        let (mut stream, _) = listener.accept().await?;
+        let mut buf = vec![0u8; 8192];
+        let mut len = 0;
+        // Read until the end of the request head (or the buffer fills).
+        while len < buf.len() {
+            let n = stream.read(&mut buf[len..]).await?;
+            if n == 0 {
+                break;
+            }
+            len += n;
+            if buf[..len].windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let head = String::from_utf8_lossy(&buf[..len]);
+        let target = head
+            .lines()
+            .next()
+            .and_then(|line| {
+                let mut parts = line.split_whitespace();
+                (parts.next() == Some("GET")).then(|| parts.next()).flatten()
+            })
+            .unwrap_or("/");
+        let url = Url::parse(&format!("http://localhost{target}"))
+            .map_err(|e| Error::Auth(format!("bad callback request: {e}")))?;
+
+        if url.path() != expected_path {
+            let _ = stream
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            continue;
+        }
+
+        let result = code_from_query(&url);
+        let (status, body) = match &result {
+            Ok(_) => ("200 OK", SUCCESS_PAGE.to_owned()),
+            Err(e) => ("400 Bad Request", format!("<!doctype html><meta charset=utf-8><p>Sign-in failed: {e}</p>")),
+        };
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+        let _ = stream.shutdown().await;
+        return result;
+    }
+}
+
+/// Stores the token set as JSON in the data directory.
+#[derive(Debug, Clone)]
+pub struct TokenStore {
+    path: PathBuf,
+}
+
+impl TokenStore {
+    pub fn new(data_dir: &Path) -> Self {
+        Self { path: data_dir.join("token.json") }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn load(&self) -> Result<Option<TokenSet>> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(s) => Ok(Some(serde_json::from_str(&s)?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Writes atomically (temp file + rename) and, on Unix, with 0600 permissions.
+    pub fn save(&self, token: &TokenSet) -> Result<()> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(token)?)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&tmp, &self.path)?;
+        Ok(())
+    }
+}
+
+fn truncate(s: &str, max: usize) -> &str {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => &s[..i],
+        None => s,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn creds(redirect: &str) -> AppCredentials {
+        AppCredentials { client_id: "123_abc".into(), client_secret: "s3cret".into(), redirect_uri: redirect.into() }
+    }
+
+    #[test]
+    fn builds_authorize_url() {
+        let url = authorize_url(&creds("http://127.0.0.1:5899/callback"), Scope::Trading);
+        assert_eq!(url.host_str(), Some("id.ctrader.com"));
+        assert_eq!(url.path(), "/my/settings/openapi/grantingaccess/");
+        let q: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        assert!(q.contains(&("client_id".into(), "123_abc".into())));
+        assert!(q.contains(&("redirect_uri".into(), "http://127.0.0.1:5899/callback".into())));
+        assert!(q.contains(&("scope".into(), "trading".into())));
+        assert!(!url.as_str().contains("s3cret"), "secret must never be in the browser URL");
+    }
+
+    #[test]
+    fn parses_token_responses() {
+        let ok = r#"{"accessToken":"AT","tokenType":"bearer","expiresIn":2628000,"refreshToken":"RT","errorCode":null,"description":null}"#;
+        let t = parse_token_response(ok, 1_000).unwrap();
+        assert_eq!(t.access_token, "AT");
+        assert_eq!(t.refresh_token, "RT");
+        assert_eq!(t.expires_at, 1_000 + 2_628_000);
+        assert!(!t.expires_within(86_400, 1_000));
+        assert!(t.expires_within(86_400, 1_000 + 2_628_000 - 3_600));
+
+        let err = r#"{"errorCode":"ACCESS_DENIED","description":"Invalid code"}"#;
+        assert!(parse_token_response(err, 0).unwrap_err().to_string().contains("ACCESS_DENIED"));
+        assert!(parse_token_response("<html>", 0).is_err());
+        assert!(parse_token_response(r#"{"accessToken":""}"#, 0).is_err());
+    }
+
+    #[test]
+    fn extracts_code_from_url_or_bare_code() {
+        assert_eq!(extract_code("https://example.com/cb?code=abc_123-XYZ").unwrap(), "abc_123-XYZ");
+        assert_eq!(extract_code("  abc_123-XYZ \n").unwrap(), "abc_123-XYZ");
+        assert_eq!(extract_code("http://127.0.0.1:5899/callback?state=x&code=a%2Bb").unwrap(), "a+b");
+        assert!(extract_code("https://example.com/cb?error=access_denied").unwrap_err().to_string().contains("access_denied"));
+        assert!(extract_code("https://example.com/cb").is_err());
+        assert!(extract_code("").is_err());
+    }
+
+    #[test]
+    fn detects_loopback_redirects() {
+        assert_eq!(
+            loopback_target("http://127.0.0.1:5899/callback"),
+            Some(("127.0.0.1:5899".into(), "/callback".into()))
+        );
+        assert_eq!(loopback_target("http://localhost:8080/"), Some(("127.0.0.1:8080".into(), "/".into())));
+        assert_eq!(loopback_target("https://example.com/callback"), None);
+        assert_eq!(loopback_target("https://127.0.0.1:5899/callback"), None);
+    }
+
+    #[tokio::test]
+    async fn loopback_receiver_captures_code_and_ignores_other_paths() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(receive_code_on_loopback(listener, "/callback"));
+
+        async fn get(addr: std::net::SocketAddr, target: &str) -> String {
+            let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+            s.write_all(format!("GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes()).await.unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).await.unwrap();
+            out
+        }
+
+        assert!(get(addr, "/favicon.ico").await.starts_with("HTTP/1.1 404"));
+        let page = get(addr, "/callback?code=XYZ789").await;
+        assert!(page.starts_with("HTTP/1.1 200"));
+        assert!(page.contains("Signed in"));
+        assert_eq!(server.await.unwrap().unwrap(), "XYZ789");
+    }
+
+    #[test]
+    fn token_store_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::new(dir.path());
+        assert!(store.load().unwrap().is_none());
+        let t = TokenSet { access_token: "a".into(), refresh_token: "r".into(), expires_at: 5 };
+        store.save(&t).unwrap();
+        assert_eq!(store.load().unwrap(), Some(t));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(store.path()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+}

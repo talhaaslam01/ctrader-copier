@@ -1,0 +1,169 @@
+//! Typed convenience calls on top of [`Client`].
+
+use crate::client::Client;
+use crate::config::{AppCredentials, Environment};
+use crate::error::Result;
+use crate::proto::{self, ProtoOaExecutionType as Exec};
+
+/// A trading account the access token grants access to.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AccountInfo {
+    pub ctid_trader_account_id: i64,
+    /// Login number shown in the cTrader UI (e.g. the FTMO account number).
+    pub trader_login: Option<i64>,
+    pub is_live: bool,
+    pub broker: Option<String>,
+}
+
+impl AccountInfo {
+    pub fn environment(&self) -> Environment {
+        Environment::for_account(self.is_live)
+    }
+
+    /// Human-readable label, e.g. `FTMO 5123456 (demo)`.
+    pub fn label(&self) -> String {
+        let broker = self.broker.as_deref().unwrap_or("account");
+        match self.trader_login {
+            Some(login) => format!("{broker} {login} ({})", self.environment()),
+            None => format!("{broker} #{} ({})", self.ctid_trader_account_id, self.environment()),
+        }
+    }
+}
+
+/// Converts a monetary integer with `moneyDigits` precision to a float.
+pub fn money(value: i64, money_digits: Option<u32>) -> f64 {
+    value as f64 / 10f64.powi(money_digits.unwrap_or(2) as i32)
+}
+
+impl Client {
+    /// `ProtoOAVersionReq`. Works before authentication; useful as a connectivity check.
+    pub async fn version(&self) -> Result<String> {
+        let res: proto::ProtoOaVersionRes = self.request(proto::ProtoOaVersionReq::default()).await?;
+        Ok(res.version)
+    }
+
+    /// Authorizes the application on this connection (`ProtoOAApplicationAuthReq`).
+    pub async fn authorize_application(&self, creds: &AppCredentials) -> Result<()> {
+        let _: proto::ProtoOaApplicationAuthRes = self
+            .request(proto::ProtoOaApplicationAuthReq {
+                client_id: creds.client_id.clone(),
+                client_secret: creds.client_secret.clone(),
+                ..Default::default()
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Lists the trading accounts granted to the access token.
+    pub async fn accounts(&self, access_token: &str) -> Result<Vec<AccountInfo>> {
+        let res: proto::ProtoOaGetAccountListByAccessTokenRes = self
+            .request(proto::ProtoOaGetAccountListByAccessTokenReq {
+                access_token: access_token.to_owned(),
+                ..Default::default()
+            })
+            .await?;
+        Ok(res
+            .ctid_trader_account
+            .into_iter()
+            .map(|a| AccountInfo {
+                ctid_trader_account_id: a.ctid_trader_account_id as i64,
+                trader_login: a.trader_login,
+                is_live: a.is_live.unwrap_or(false),
+                broker: a.broker_title_short,
+            })
+            .collect())
+    }
+
+    /// Authorizes a trading account session on this connection.
+    pub async fn authorize_account(&self, account_id: i64, access_token: &str) -> Result<()> {
+        let _: proto::ProtoOaAccountAuthRes = self
+            .request(proto::ProtoOaAccountAuthReq {
+                ctid_trader_account_id: account_id,
+                access_token: access_token.to_owned(),
+                ..Default::default()
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Account details (balance, leverage, broker, …).
+    pub async fn trader(&self, account_id: i64) -> Result<proto::ProtoOaTrader> {
+        let res: proto::ProtoOaTraderRes = self
+            .request(proto::ProtoOaTraderReq { ctid_trader_account_id: account_id, ..Default::default() })
+            .await?;
+        Ok(res.trader)
+    }
+
+    /// Open positions and pending orders.
+    pub async fn reconcile(&self, account_id: i64) -> Result<proto::ProtoOaReconcileRes> {
+        self.request(proto::ProtoOaReconcileReq { ctid_trader_account_id: account_id, ..Default::default() })
+            .await
+    }
+
+    /// Full symbol specs (volume limits, digits, pip position, …).
+    pub async fn symbols_by_id(&self, account_id: i64, symbol_ids: Vec<i64>) -> Result<Vec<proto::ProtoOaSymbol>> {
+        let res: proto::ProtoOaSymbolByIdRes = self
+            .request(proto::ProtoOaSymbolByIdReq {
+                ctid_trader_account_id: account_id,
+                symbol_id: symbol_ids,
+                ..Default::default()
+            })
+            .await?;
+        Ok(res.symbol)
+    }
+
+    /// Light list of all symbols (id and name) for the account.
+    pub async fn symbol_list(&self, account_id: i64) -> Result<Vec<proto::ProtoOaLightSymbol>> {
+        let res: proto::ProtoOaSymbolsListRes = self
+            .request(proto::ProtoOaSymbolsListReq { ctid_trader_account_id: account_id, ..Default::default() })
+            .await?;
+        Ok(res.symbol)
+    }
+
+    /// Opts in to the newer execution event types (break-even set/updated/
+    /// cleared/triggered) on top of the classic ones.
+    pub async fn subscribe_all_execution_events(&self, account_id: i64) -> Result<()> {
+        let all = [
+            Exec::OrderAccepted,
+            Exec::OrderFilled,
+            Exec::OrderReplaced,
+            Exec::OrderCancelled,
+            Exec::OrderExpired,
+            Exec::OrderRejected,
+            Exec::OrderCancelRejected,
+            Exec::Swap,
+            Exec::DepositWithdraw,
+            Exec::OrderPartialFill,
+            Exec::BonusDepositWithdraw,
+            Exec::BreakEvenSet,
+            Exec::BreakEvenUpdated,
+            Exec::BreakEvenCleared,
+            Exec::BreakEvenTriggered,
+        ];
+        let _: proto::ProtoOAv1SubscribeExecutionEventsRes = self
+            .request(proto::ProtoOAv1SubscribeExecutionEventsReq {
+                ctid_trader_account_id: account_id,
+                execution_types: all.iter().map(|e| *e as i32).collect(),
+                ..Default::default()
+            })
+            .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn money_uses_money_digits() {
+        assert_eq!(money(10_053_099_944, Some(8)), 100.53099944);
+        assert_eq!(money(12_345, None), 123.45);
+    }
+
+    #[test]
+    fn account_label() {
+        let a = AccountInfo { ctid_trader_account_id: 1, trader_login: Some(5_123_456), is_live: false, broker: Some("FTMO".into()) };
+        assert_eq!(a.label(), "FTMO 5123456 (demo)");
+    }
+}
