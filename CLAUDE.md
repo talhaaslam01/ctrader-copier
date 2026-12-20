@@ -49,7 +49,7 @@ npx tauri build --debug --no-bundle             # desktop binary → target/debu
 scripts/bump-version.sh X.Y.Z                   # set the version everywhere + CHANGELOG section; merging to main releases vX.Y.Z
 
 # run the desktop app in WSLg with .env credentials (from repo root)
-set -a; . ./.env; set +a; WEBKIT_DISABLE_DMABUF_RENDERER=1 ./target/debug/copier-desktop
+set -a; . ./.env; set +a; ./target/debug/copier-desktop   # build it with `npx tauri build --debug --no-bundle` first; a plain cargo build loads the dev server (blank "could not connect to localhost" page)
 ```
 
 ## How the engine works

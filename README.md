@@ -92,7 +92,7 @@ The app keeps its credentials, token and `copier.toml` in the same data director
 - To release: `scripts/bump-version.sh 0.2.0`, move the notes under the new heading in `CHANGELOG.md`, commit, and merge to `main`. GitHub Actions builds the portable Windows and Linux apps and publishes release `v0.2.0` (zip, tar.gz, SHA-256 checksums) with those notes. Each version is released only once.
 - Releases are portable, no installer:
   - **Windows:** extract the zip and run `cTrader Copier.exe`.
-  - **Linux / WSL:** extract the tar.gz and run `./ctrader-copier` (needs WebKitGTK 4.1; the WSL rendering fix is applied automatically).
+  - **Linux / WSL:** extract the tar.gz and run `./ctrader-copier` (needs WebKitGTK 4.1; under WSL it renders on the GPU through WSLg).
   - Settings live in the per-user data folder, or in a `data` folder next to the app if you create one (portable mode).
 - The app checks GitHub for a newer release once a day (and from Settings → About & updates) and offers the download.
 - CI runs on every push: clippy, all tests, the browser tests, and portable Windows and Linux builds.
