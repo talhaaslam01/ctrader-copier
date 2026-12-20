@@ -44,9 +44,17 @@ export function AccountCard({ account, role, name, follower }: { account: Accoun
             {account.error}
           </Text>
         ) : (
-          <Text fw={600} fz={22} className="tabular" lh={1.3}>
-            {formatMoney(account.balance, account.currency)}
-          </Text>
+          <>
+            <Text fw={600} fz={22} className="tabular" lh={1.3}>
+              {formatMoney(account.balance, account.currency)}
+            </Text>
+            {account.equity != null && account.balance != null && Math.abs(account.equity - account.balance) >= 0.005 && (
+              <Text size="sm" className="tabular" c={account.equity >= account.balance ? 'green' : 'red'}>
+                Equity {formatMoney(account.equity)} ({account.equity >= account.balance ? '+' : ''}
+                {formatMoney(account.equity - account.balance)})
+              </Text>
+            )}
+          </>
         )}
         <Text size="xs" c="dimmed">
           {accountMeta(account)}

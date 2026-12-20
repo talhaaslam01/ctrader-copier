@@ -77,3 +77,16 @@ describe('tokenExpiry', () => {
     expect(tokenExpiry(now + 10 * 60_000, 7, now).relative).toMatch(/10 minutes/);
   });
 });
+
+describe('alertFor', async () => {
+  const { alertFor } = await import('./alerts');
+  it('alerts only for important events', () => {
+    expect(alertFor(at({ type: 'actionFailed', login: 7, description: 'OPEN', error: 'NOT_ENOUGH_MONEY' }))?.title).toBe('Copy failed');
+    expect(alertFor(at({ type: 'warning', message: 'daily loss guard' }))?.body).toBe('daily loss guard');
+    expect(alertFor(at({ type: 'reconnecting', attempt: 1, delaySecs: 1, reason: 'lost' }))?.title).toBe('Connection lost');
+    expect(alertFor(at({ type: 'reconnecting', attempt: 2, delaySecs: 2, reason: 'lost' }))).toBeNull();
+    expect(alertFor(at({ type: 'reconnected', attempts: 2 }))?.title).toBe('Reconnected');
+    expect(alertFor(at({ type: 'masterChange', description: 'x' }))).toBeNull();
+    expect(alertFor(at({ type: 'action', mode: 'dryRun', login: 7, description: 'OPEN' }))).toBeNull();
+  });
+});

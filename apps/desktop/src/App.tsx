@@ -3,6 +3,7 @@ import { Notifications } from '@mantine/notifications';
 import { IconActivity, IconChartCandle, IconLayoutDashboard, IconSettings, IconUsersGroup } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 import type { Backend } from './api/backend';
+import { AlertsListener } from './components/AlertsListener';
 import { AppLogo } from './components/AppLogo';
 import { ColorSchemeToggle } from './components/ColorSchemeToggle';
 import { StatusBadge } from './components/StatusBadge';
@@ -106,6 +107,7 @@ export default function App({ backend }: { backend: Backend }) {
       <MantineProvider theme={theme} cssVariablesResolver={resolver} defaultColorScheme="dark">
         <Notifications position="bottom-right" />
         <CopierProvider backend={backend}>
+          <AlertsListener />
           <Shell />
         </CopierProvider>
       </MantineProvider>

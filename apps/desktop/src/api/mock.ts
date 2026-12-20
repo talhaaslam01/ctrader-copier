@@ -34,9 +34,9 @@ const FOLLOWER_A = 5100002;
 const FOLLOWER_B = 5100003;
 
 const ACCOUNTS: AccountSummary[] = [
-  { login: MASTER, ctidTraderAccountId: 41000001, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 10391.5, currency: 'USD', leverage: 100, error: null },
-  { login: FOLLOWER_A, ctidTraderAccountId: 41000002, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 100000, currency: 'USD', leverage: 100, error: null },
-  { login: FOLLOWER_B, ctidTraderAccountId: 41000003, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 200000, currency: 'USD', leverage: 100, error: null },
+  { login: MASTER, ctidTraderAccountId: 41000001, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 10391.5, equity: 10391.5, currency: 'USD', leverage: 100, error: null },
+  { login: FOLLOWER_A, ctidTraderAccountId: 41000002, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 100000, equity: 98760.4, currency: 'USD', leverage: 100, error: null },
+  { login: FOLLOWER_B, ctidTraderAccountId: 41000003, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 200000, equity: 191400, currency: 'USD', leverage: 100, error: null },
 ];
 
 const SETTINGS: CopierSettings = {
@@ -174,7 +174,10 @@ const SCRIPT: Step[] = [
   },
 ];
 
-export function createMockBackend(opts: MockOptions = {}): Backend {
+/** The mock backend plus what it recorded (for tests). */
+export type MockBackend = Backend & { readonly sentNotifications: { title: string; body: string }[] };
+
+export function createMockBackend(opts: MockOptions = {}): MockBackend {
   const { autoplay = true, stepMs = 2500, seedActivity = false } = opts;
   let signedIn = opts.signedIn ?? true;
   let tokenExpiresAtMs = Date.now() + (opts.tokenDaysLeft ?? 29) * 86_400_000;
@@ -241,8 +244,21 @@ export function createMockBackend(opts: MockOptions = {}): Backend {
     push({ type: 'started', mode: 'dryRun', masterLogin: MASTER, followers: [FOLLOWER_A, FOLLOWER_B], masterPositions: 0, linkedPositions: 0 }, t0);
   }
 
+  const sentNotifications: { title: string; body: string }[] = [];
+  let autostart = false;
   return {
     isDemo: true,
+    sentNotifications,
+    async notify(title, body) {
+      sentNotifications.push({ title, body });
+    },
+    async setCloseToTray() {},
+    async autostartEnabled() {
+      return autostart;
+    },
+    async setAutostart(enabled) {
+      autostart = enabled;
+    },
     async overview() {
       await delay(40);
       const token = signedIn ? { expiresAtMs: tokenExpiresAtMs, renewWithinDays: 7 } : null;

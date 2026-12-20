@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart';
+import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
 import type { Backend, BackendHandlers } from './backend';
 import type { ActivityEntry, CopierStatus, EngineSnapshot } from './types';
 
@@ -28,6 +30,14 @@ export const tauriBackend: Backend = {
   status: () => invoke('status'),
   snapshot: () => invoke('snapshot'),
   activity: () => invoke('activity'),
+  async notify(title, body) {
+    let granted = await isPermissionGranted();
+    if (!granted) granted = (await requestPermission()) === 'granted';
+    if (granted) sendNotification({ title, body });
+  },
+  setCloseToTray: (enabled) => invoke('set_close_to_tray', { enabled }),
+  autostartEnabled: () => isEnabled(),
+  setAutostart: (enabled) => (enabled ? enable() : disable()),
   async subscribe(h: BackendHandlers) {
     const unlisten = await Promise.all([
       listen<ActivityEntry>(EVENTS.activity, (e) => h.activity?.(e.payload)),

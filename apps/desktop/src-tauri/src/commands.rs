@@ -68,6 +68,12 @@ pub async fn start_copier(svc: State<'_, CopierService>, live: bool, confirm_log
     svc.inner().clone().start(live, confirm_login).await
 }
 
+/// Whether closing the window keeps the app running in the tray.
+#[tauri::command]
+pub fn set_close_to_tray(state: State<'_, crate::CloseToTray>, enabled: bool) {
+    state.0.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Closes all copies, cancels pending copies and pauses copying.
 #[tauri::command]
 pub fn panic_copier(svc: State<'_, CopierService>) -> Res<()> {

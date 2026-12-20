@@ -38,6 +38,13 @@ export interface Backend {
   status(): Promise<CopierStatus>;
   snapshot(): Promise<EngineSnapshot>;
   activity(): Promise<ActivityEntry[]>;
+  /** Shows a desktop notification (asks for permission the first time). */
+  notify(title: string, body: string): Promise<void>;
+  /** Whether closing the window keeps the copier running in the tray. */
+  setCloseToTray(enabled: boolean): Promise<void>;
+  /** Start with Windows; `null` when not supported (e.g. in a browser). */
+  autostartEnabled(): Promise<boolean | null>;
+  setAutostart(enabled: boolean): Promise<void>;
   /** Subscribes to live updates; resolves with an unsubscribe function. */
   subscribe(handlers: BackendHandlers): Promise<() => void>;
 }

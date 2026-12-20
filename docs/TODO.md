@@ -47,10 +47,10 @@ Remaining work after the desktop app's first version (updated 2026-12-20). Spec:
 ## 6. Desktop app (remaining)
 
 - [x] Save the activity log to disk (`activity.jsonl`, done in step 4).
-- [ ] Desktop notifications and sound for failed copies, warnings and disconnects.
-- [ ] System tray icon, minimize to tray, start with Windows, auto-reconnect on launch.
+- [x] Desktop notifications and sound for failed copies, warnings (guards, panic) and disconnects (toggles in Settings).
+- [x] System tray icon (show/quit), keep running in the tray when the window is closed, start with Windows. Auto-reconnect is done (step 4).
 - [ ] Trade history and stats per follower (P/L, slippage, missed copies); latency chart.
-- [ ] Equity (not just balance) on account cards.
+- [x] Equity (not just balance) on account cards.
 - [ ] Store credentials and token in the OS keychain (Windows Credential Manager) instead of JSON files.
 - [ ] Decide whether to keep all four color palettes (Slate·Indigo is the default).
 
@@ -62,4 +62,4 @@ Remaining work after the desktop app's first version (updated 2026-12-20). Spec:
 
 ## Housekeeping
 
-- [ ] GitHub Actions CI: `cargo clippy`, `cargo test --workspace`, `npm test`, Playwright e2e.
+- [x] GitHub Actions: CI on every push (clippy, Rust tests, frontend tests, e2e, Windows installer build) and a Windows release on every merge to `main` (`.github/workflows/`). Pushing workflow files needs the `workflow` scope on the gh token.

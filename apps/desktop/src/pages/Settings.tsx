@@ -9,6 +9,7 @@ import {
   PasswordInput,
   SegmentedControl,
   Stack,
+  Switch,
   Text,
   TextInput,
   Title,
@@ -22,6 +23,7 @@ import { useEffect, useState } from 'react';
 import { errorMessage } from '../api/backend';
 import type { CredentialsInfo, TokenStatus } from '../api/types';
 import { tokenExpiry } from '../lib/format';
+import { type AlertPrefs, chime, loadAlertPrefs, saveAlertPrefs } from '../lib/alerts';
 import { InfoNote } from '../components/InfoNote';
 import { PageHeader } from '../components/PageHeader';
 import { PalettePicker } from '../components/PalettePicker';
@@ -245,6 +247,64 @@ function SignInCard({ signedIn, token, canSignIn, onChanged }: { signedIn: boole
   );
 }
 
+function AlertsCard() {
+  const { backend } = useCopier();
+  const [prefs, setPrefs] = useState<AlertPrefs>(loadAlertPrefs);
+  const [autostart, setAutostart] = useState<boolean | null>(null);
+  useEffect(() => {
+    backend.autostartEnabled().then(setAutostart, () => setAutostart(null));
+  }, [backend]);
+
+  const update = (patch: Partial<AlertPrefs>) => {
+    const next = { ...prefs, ...patch };
+    setPrefs(next);
+    saveAlertPrefs(next);
+    if (patch.closeToTray !== undefined) void backend.setCloseToTray(next.closeToTray);
+  };
+  const toggleAutostart = async (on: boolean) => {
+    try {
+      await backend.setAutostart(on);
+      setAutostart(on);
+    } catch (e) {
+      notifications.show({ color: 'red', title: 'Could not change start-up setting', message: errorMessage(e) });
+    }
+  };
+
+  return (
+    <Card>
+      <Title order={4} mb={4}>
+        Alerts & background
+      </Title>
+      <Text size="sm" c="dimmed" mb="md">
+        Alerts fire for failed copies, warnings (loss guards, panic) and connection problems.
+      </Text>
+      <Stack gap="md">
+        <Switch label="Desktop notifications" checked={prefs.notifications} onChange={(e) => update({ notifications: e.currentTarget.checked })} />
+        <Group gap="sm">
+          <Switch label="Sound" checked={prefs.sound} onChange={(e) => update({ sound: e.currentTarget.checked })} />
+          <Button variant="subtle" size="xs" onClick={chime}>
+            Test sound
+          </Button>
+        </Group>
+        <Switch
+          label="Keep running in the tray when the window is closed"
+          description="The copier keeps working; quit from the tray icon's menu."
+          checked={prefs.closeToTray}
+          onChange={(e) => update({ closeToTray: e.currentTarget.checked })}
+        />
+        <Switch
+          label="Start with Windows"
+          description={autostart === null ? 'Only available in the desktop app.' : 'Opens the app when you sign in to Windows.'}
+          checked={autostart ?? false}
+          disabled={autostart === null}
+          onChange={(e) => void toggleAutostart(e.currentTarget.checked)}
+          data-testid="autostart-switch"
+        />
+      </Stack>
+    </Card>
+  );
+}
+
 function AppearanceCard() {
   const { colorScheme, setColorScheme } = useMantineColorScheme();
   return (
@@ -286,6 +346,7 @@ export function Settings() {
       <Stack gap="lg">
         <CredentialsCard key={`${overview.credentials.source}-${overview.credentials.clientId}`} info={overview.credentials} onSaved={refreshOverview} />
         <SignInCard signedIn={overview.signedIn} token={overview.token} canSignIn={overview.credentials.source !== 'none'} onChanged={refreshOverview} />
+        <AlertsCard />
         <AppearanceCard />
         <Card>
           <Title order={4} mb="xs">

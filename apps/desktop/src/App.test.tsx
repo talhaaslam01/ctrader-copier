@@ -52,6 +52,21 @@ describe('App (mock backend)', () => {
     expect((await backend.snapshot()).paused).toBe(true);
     // Risk meters show while running.
     expect(screen.getByTestId(`risk-${MOCK_LOGINS.followerB}`)).toHaveTextContent('Guard active');
+    // The panic warning raised a desktop notification.
+    await waitFor(() => expect(backend.sentNotifications.some((n) => n.body.startsWith('PANIC'))).toBe(true));
+  });
+
+  it('toggles start with Windows and alert preferences', async () => {
+    window.localStorage.clear();
+    const backend = createMockBackend({ autoplay: false });
+    render(<App backend={backend} />);
+    await userEvent.click(await screen.findByText('Settings'));
+    const auto = within(await screen.findByTestId('autostart-switch').then((el) => el.closest('.mantine-Switch-root') as HTMLElement)).getByRole('switch');
+    await waitFor(() => expect(auto).toBeEnabled());
+    await userEvent.click(auto);
+    await waitFor(async () => expect(await backend.autostartEnabled()).toBe(true));
+    await userEvent.click(screen.getByRole('switch', { name: /desktop notifications/i }));
+    expect(JSON.parse(window.localStorage.getItem('copier.alerts')!).notifications).toBe(false);
   });
 
   it('shows setup steps when nothing is configured', async () => {

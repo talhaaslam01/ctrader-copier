@@ -80,6 +80,8 @@ export interface AccountSummary {
   broker: string | null;
   accountType: string;
   balance: number | null;
+  /** Balance plus open positions' unrealized P/L. */
+  equity: number | null;
   /** Deposit currency, e.g. "USD". */
   currency: string | null;
   leverage: number | null;
