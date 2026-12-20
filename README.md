@@ -86,6 +86,13 @@ The app keeps its credentials, token and `copier.toml` in the same data director
 - **Credentials:** environment variables (`.env`) take priority. Otherwise enter them under **Settings**; they're saved to `credentials.json` (owner-only permissions).
 - **Dry-run first:** the app always starts the copier in dry-run. **Go live…** requires typing the master login.
 
+## Versions and releases
+
+- The version lives in the workspace `Cargo.toml` (the app, CLI and `package.json` follow it). Changes are recorded in [CHANGELOG.md](CHANGELOG.md).
+- To release: `scripts/bump-version.sh 0.2.0`, move the notes under the new heading in `CHANGELOG.md`, commit, and merge to `main`. GitHub Actions builds the Windows installer and publishes release `v0.2.0` with those notes. Each version is released only once.
+- The app checks GitHub for a newer release once a day (and from Settings → About & updates) and offers the download.
+- CI runs on every push: clippy, all tests, the browser tests and a Windows installer build.
+
 ## Tests
 
 ```sh

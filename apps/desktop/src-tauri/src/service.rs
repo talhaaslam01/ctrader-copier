@@ -15,6 +15,14 @@ use copier_core::{AccountInfo, api};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 
+/// GitHub repository that publishes releases (checked for updates).
+pub const UPDATE_REPO: &str = "talhaaslam01/ctrader-copier";
+
+/// The app version (single source of truth: the workspace Cargo.toml).
+pub fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
 /// How many activity entries are kept for the UI.
 pub const ACTIVITY_LIMIT: usize = 2000;
 /// Activity log on disk (one JSON object per line) in the data directory.
@@ -501,6 +509,11 @@ impl CopierService {
         });
     }
 
+    /// Asks GitHub whether a newer release exists.
+    pub async fn check_for_update(&self) -> Res<copier_core::update::UpdateCheck> {
+        copier_core::update::check(&auth::http_client(), UPDATE_REPO, app_version()).await.map_err(err)
+    }
+
     /// Panic button: closes every copy, cancels pending copies and pauses
     /// copying (in dry-run this is simulated like everything else).
     pub fn panic(&self) -> Res<()> {
@@ -714,6 +727,13 @@ mod tests {
         let json = serde_json::to_string(&overview).unwrap();
         assert!(json.contains("\"expiresAtMs\":1800000000000"), "{json}");
         assert!(!json.contains("secret"), "tokens must never be sent to the UI");
+    }
+
+    #[test]
+    fn package_json_version_matches_cargo() {
+        let pkg: serde_json::Value = serde_json::from_str(include_str!("../../package.json")).unwrap();
+        assert_eq!(pkg["version"], app_version(), "run scripts/bump-version.sh to keep versions in sync");
+        copier_core::update::Version::parse(app_version()).expect("app version is X.Y.Z");
     }
 
     #[test]

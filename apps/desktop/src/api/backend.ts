@@ -7,6 +7,7 @@ import type {
   CredentialsInput,
   EngineSnapshot,
   Overview,
+  UpdateCheck,
 } from './types';
 
 export interface BackendHandlers {
@@ -45,6 +46,11 @@ export interface Backend {
   /** Start with Windows; `null` when not supported (e.g. in a browser). */
   autostartEnabled(): Promise<boolean | null>;
   setAutostart(enabled: boolean): Promise<void>;
+  appVersion(): Promise<string>;
+  /** Asks GitHub whether a newer release exists. */
+  checkForUpdate(): Promise<UpdateCheck>;
+  /** Opens a link in the default browser. */
+  openUrl(url: string): Promise<void>;
   /** Subscribes to live updates; resolves with an unsubscribe function. */
   subscribe(handlers: BackendHandlers): Promise<() => void>;
 }

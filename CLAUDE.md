@@ -46,6 +46,8 @@ SCREENSHOT_DIR=<dir> npm run e2e                # Playwright on the mock backend
 npm run dev                                     # UI in a browser with sample data
 npx tauri build --debug --no-bundle             # desktop binary → target/debug/copier-desktop
 
+scripts/bump-version.sh X.Y.Z                   # set the version everywhere + CHANGELOG section; merging to main releases vX.Y.Z
+
 # run the desktop app in WSLg with .env credentials (from repo root)
 set -a; . ./.env; set +a; WEBKIT_DISABLE_DMABUF_RENDERER=1 ./target/debug/copier-desktop
 ```

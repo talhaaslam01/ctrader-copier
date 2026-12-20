@@ -174,3 +174,16 @@ export interface EngineSnapshot {
 
 export const STOPPED: CopierStatus = { state: 'stopped', mode: null, error: null, startedAtMs: null };
 export const EMPTY_SNAPSHOT: EngineSnapshot = { mode: 'dryRun', master: [], followers: [], masterOrders: [], followerOrders: [], risk: [], paused: false };
+
+export interface ReleaseInfo {
+  version: string;
+  url: string;
+  notes: string;
+  publishedAt: string | null;
+}
+
+export interface UpdateCheck {
+  current: string;
+  latest: ReleaseInfo | null;
+  updateAvailable: boolean;
+}

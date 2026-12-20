@@ -12,7 +12,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
-copier-core = { version = "0.1.0", path = "../copier-core" }
+copier-core = { path = "../copier-core" }
 dotenvy = "0.15.7"
 open = "5.4.5"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal", "time", "fs", "io-util", "io-std"] }

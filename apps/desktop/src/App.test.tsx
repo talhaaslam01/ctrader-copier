@@ -56,6 +56,20 @@ describe('App (mock backend)', () => {
     await waitFor(() => expect(backend.sentNotifications.some((n) => n.body.startsWith('PANIC'))).toBe(true));
   });
 
+  it('checks for updates on startup and downloads from Settings', async () => {
+    window.localStorage.clear();
+    const backend = createMockBackend({ autoplay: false });
+    render(<App backend={backend} />);
+    expect(await screen.findByTestId('update-badge')).toHaveTextContent('v0.2.0');
+    expect(await screen.findByText(/Version 0\.1\.0/)).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('update-badge'));
+    expect(await screen.findByTestId('update-notes')).toHaveTextContent('Trade history');
+    await userEvent.click(screen.getByRole('button', { name: /download v0\.2\.0/i }));
+    expect(backend.openedUrls[0]).toContain('/releases/tag/v0.2.0');
+    // Checked today: no automatic check on the next start.
+    expect(Number(window.localStorage.getItem('copier.updateCheckedAt'))).toBeGreaterThan(0);
+  });
+
   it('toggles start with Windows and alert preferences', async () => {
     window.localStorage.clear();
     const backend = createMockBackend({ autoplay: false });

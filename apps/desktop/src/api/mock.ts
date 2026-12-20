@@ -175,7 +175,7 @@ const SCRIPT: Step[] = [
 ];
 
 /** The mock backend plus what it recorded (for tests). */
-export type MockBackend = Backend & { readonly sentNotifications: { title: string; body: string }[] };
+export type MockBackend = Backend & { readonly sentNotifications: { title: string; body: string }[]; readonly openedUrls: string[] };
 
 export function createMockBackend(opts: MockOptions = {}): MockBackend {
   const { autoplay = true, stepMs = 2500, seedActivity = false } = opts;
@@ -245,10 +245,31 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
   }
 
   const sentNotifications: { title: string; body: string }[] = [];
+  const openedUrls: string[] = [];
   let autostart = false;
   return {
     isDemo: true,
     sentNotifications,
+    openedUrls,
+    async appVersion() {
+      return '0.1.0';
+    },
+    async checkForUpdate() {
+      await delay(200);
+      return {
+        current: '0.1.0',
+        latest: {
+          version: '0.2.0',
+          url: 'https://github.com/talhaaslam01/ctrader-copier/releases/tag/v0.2.0',
+          notes: '- Trade history and stats\n- Credentials stored in the Windows keychain',
+          publishedAt: '2026-12-28T10:00:00Z',
+        },
+        updateAvailable: true,
+      };
+    },
+    async openUrl(url) {
+      openedUrls.push(url);
+    },
     async notify(title, body) {
       sentNotifications.push({ title, body });
     },

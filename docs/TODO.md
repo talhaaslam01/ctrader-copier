@@ -62,4 +62,6 @@ Remaining work after the desktop app's first version (updated 2026-12-20). Spec:
 
 ## Housekeeping
 
+- [x] Versioning: single version in Cargo.toml, `scripts/bump-version.sh`, CHANGELOG.md; release `vX.Y.Z` is published once per version on merge to `main`.
+- [x] Update check in the app (GitHub releases API, daily + manual, download link). Optional later: signed auto-install with tauri-plugin-updater (needs a signing key as a repo secret).
 - [x] GitHub Actions: CI on every push (clippy, Rust tests, frontend tests, e2e, Windows installer build) and a Windows release on every merge to `main` (`.github/workflows/`). Pushing workflow files needs the `workflow` scope on the gh token.

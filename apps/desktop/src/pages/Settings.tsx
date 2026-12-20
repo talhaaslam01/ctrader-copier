@@ -24,6 +24,7 @@ import { errorMessage } from '../api/backend';
 import type { CredentialsInfo, TokenStatus } from '../api/types';
 import { tokenExpiry } from '../lib/format';
 import { type AlertPrefs, chime, loadAlertPrefs, saveAlertPrefs } from '../lib/alerts';
+import { useUpdate } from '../state/update';
 import { InfoNote } from '../components/InfoNote';
 import { PageHeader } from '../components/PageHeader';
 import { PalettePicker } from '../components/PalettePicker';
@@ -337,6 +338,58 @@ function AppearanceCard() {
   );
 }
 
+function AboutCard({ dataDir }: { dataDir: string }) {
+  const { current, result, checking, error, check, download } = useUpdate();
+  return (
+    <Card>
+      <Group justify="space-between" mb={4}>
+        <Title order={4}>About & updates</Title>
+        <Text size="sm" c="dimmed" className="tabular">
+          Version {current ?? '…'}
+        </Text>
+      </Group>
+      <Text size="sm" c="dimmed" mb="md">
+        The app checks for a new release once a day.
+      </Text>
+      <Group mb="sm">
+        <Button variant="default" onClick={() => void check()} loading={checking}>
+          Check for updates
+        </Button>
+        {result?.updateAvailable && result.latest && <Button onClick={download}>Download v{result.latest.version}</Button>}
+      </Group>
+      {error && (
+        <Text size="sm" c="red" mb="sm">
+          {error}
+        </Text>
+      )}
+      {result && !result.updateAvailable && (
+        <Text size="sm" c="green" mb="sm" data-testid="up-to-date">
+          You're on the latest version.
+        </Text>
+      )}
+      {result?.updateAvailable && result.latest && (
+        <div className="token-info" data-testid="update-notes">
+          <Text size="sm" fw={500} mb={4}>
+            What's new in v{result.latest.version}
+          </Text>
+          <Text size="sm" c="dimmed" style={{ whiteSpace: 'pre-wrap' }}>
+            {result.latest.notes || 'See the release page for details.'}
+          </Text>
+        </div>
+      )}
+      <Text size="sm" fw={500} mt="sm">
+        Data folder
+      </Text>
+      <Text size="xs" c="dimmed">
+        Token, settings (<Code>copier.toml</Code>), activity log and logs are stored in:
+      </Text>
+      <Code block mt="xs">
+        {dataDir}
+      </Code>
+    </Card>
+  );
+}
+
 export function Settings() {
   const { overview, refreshOverview } = useCopier();
   if (!overview) return null;
@@ -348,17 +401,7 @@ export function Settings() {
         <SignInCard signedIn={overview.signedIn} token={overview.token} canSignIn={overview.credentials.source !== 'none'} onChanged={refreshOverview} />
         <AlertsCard />
         <AppearanceCard />
-        <Card>
-          <Title order={4} mb="xs">
-            Data folder
-          </Title>
-          <Text size="sm" c="dimmed">
-            Token, settings (<Code>copier.toml</Code>) and logs are stored in:
-          </Text>
-          <Code block mt="xs">
-            {overview.dataDir}
-          </Code>
-        </Card>
+        <AboutCard dataDir={overview.dataDir} />
       </Stack>
     </>
   );

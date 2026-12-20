@@ -16,6 +16,7 @@ import { Settings } from './pages/Settings';
 import { CopierProvider, useCopier } from './state/CopierContext';
 import { paletteResolver } from './palettes';
 import { PaletteProvider, usePaletteState } from './state/palette';
+import { UpdateProvider, useUpdate } from './state/update';
 import { buildTheme } from './theme';
 
 const PAGES: { id: Page; label: string; icon: typeof IconActivity }[] = [
@@ -29,6 +30,7 @@ const PAGES: { id: Page; label: string; icon: typeof IconActivity }[] = [
 function Shell() {
   const [page, setPage] = useState<Page>('dashboard');
   const { backend, snapshot } = useCopier();
+  const update = useUpdate();
   const counts: Partial<Record<Page, number>> = { positions: snapshot.master.length || undefined };
 
   return (
@@ -77,9 +79,16 @@ function Shell() {
             </Stack>
           </AppShell.Section>
           <AppShell.Section>
-            <Text size="xs" c="dimmed" px="sm" py="xs">
-              Version 0.1.0
-            </Text>
+            <Stack gap={4} px="sm" py="xs">
+              {update.result?.updateAvailable && update.result.latest && (
+                <Badge color="brand" variant="light" style={{ cursor: 'pointer' }} onClick={() => setPage('settings')} data-testid="update-badge">
+                  Update available · v{update.result.latest.version}
+                </Badge>
+              )}
+              <Text size="xs" c="dimmed">
+                Version {update.current ?? '…'}
+              </Text>
+            </Stack>
           </AppShell.Section>
         </AppShell.Navbar>
 
@@ -107,8 +116,10 @@ export default function App({ backend }: { backend: Backend }) {
       <MantineProvider theme={theme} cssVariablesResolver={resolver} defaultColorScheme="dark">
         <Notifications position="bottom-right" />
         <CopierProvider backend={backend}>
-          <AlertsListener />
-          <Shell />
+          <UpdateProvider backend={backend}>
+            <AlertsListener />
+            <Shell />
+          </UpdateProvider>
         </CopierProvider>
       </MantineProvider>
     </PaletteProvider>

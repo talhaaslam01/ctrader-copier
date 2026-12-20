@@ -112,6 +112,8 @@ pub fn run() {
             commands::stop_copier,
             commands::panic_copier,
             commands::set_close_to_tray,
+            commands::app_version,
+            commands::check_for_update,
             commands::status,
             commands::snapshot,
             commands::activity,

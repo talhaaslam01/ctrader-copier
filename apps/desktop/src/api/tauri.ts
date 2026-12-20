@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart';
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import type { Backend, BackendHandlers } from './backend';
 import type { ActivityEntry, CopierStatus, EngineSnapshot } from './types';
 
@@ -36,6 +37,9 @@ export const tauriBackend: Backend = {
     if (granted) sendNotification({ title, body });
   },
   setCloseToTray: (enabled) => invoke('set_close_to_tray', { enabled }),
+  appVersion: () => invoke('app_version'),
+  checkForUpdate: () => invoke('check_for_update'),
+  openUrl: (url) => openUrl(url),
   autostartEnabled: () => isEnabled(),
   setAutostart: (enabled) => (enabled ? enable() : disable()),
   async subscribe(h: BackendHandlers) {

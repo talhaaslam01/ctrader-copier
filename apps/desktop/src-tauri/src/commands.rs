@@ -68,6 +68,16 @@ pub async fn start_copier(svc: State<'_, CopierService>, live: bool, confirm_log
     svc.inner().clone().start(live, confirm_login).await
 }
 
+#[tauri::command]
+pub fn app_version() -> &'static str {
+    crate::service::app_version()
+}
+
+#[tauri::command]
+pub async fn check_for_update(svc: State<'_, CopierService>) -> Res<copier_core::update::UpdateCheck> {
+    svc.inner().clone().check_for_update().await
+}
+
 /// Whether closing the window keeps the app running in the tray.
 #[tauri::command]
 pub fn set_close_to_tray(state: State<'_, crate::CloseToTray>, enabled: bool) {

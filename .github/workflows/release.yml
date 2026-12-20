@@ -1,5 +1,6 @@
-# Builds the Windows installer and publishes a GitHub Release whenever
-# code lands on main (e.g. a merged pull request).
+# When code lands on main: if the version in Cargo.toml has no release yet,
+# build the Windows installer and publish GitHub Release v<version> with the
+# matching CHANGELOG section as notes.
 name: Release
 
 on:
@@ -15,8 +16,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Releases follow the version in Cargo.toml: v<version> is published once.
+  version:
+    name: Check version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      released: ${{ steps.v.outputs.released }}
+      notes: ${{ steps.v.outputs.notes }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(grep -m1 -E '^version = "' Cargo.toml | sed -E 's/^version = "(.*)"/\1/')
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" > /dev/null 2>&1; then
+            echo "released=true" >> "$GITHUB_OUTPUT"
+            echo "v$v is already released; bump the version (scripts/bump-version.sh) to publish a new one."
+          else
+            echo "released=false" >> "$GITHUB_OUTPUT"
+          fi
+          {
+            echo "notes<<NOTES_EOF"
+            awk -v v="$v" 'index($0, "## [" v "]") == 1 {f=1; next} /^## \[/ {if (f) exit} f' CHANGELOG.md
+            echo "NOTES_EOF"
+          } >> "$GITHUB_OUTPUT"
+
   release:
     name: Build and publish (Windows)
+    needs: version
+    if: needs.version.outputs.released == 'false'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,16 +64,16 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
-      # Each merge gets its own release: v<app version>-build.<run number>.
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: apps/desktop
-          tagName: v__VERSION__-build.${{ github.run_number }}
-          releaseName: cTrader Copier v__VERSION__ (build ${{ github.run_number }})
+          tagName: v${{ needs.version.outputs.version }}
+          releaseName: cTrader Copier v${{ needs.version.outputs.version }}
           releaseBody: |
-            Windows installer for commit ${{ github.sha }}.
+            ${{ needs.version.outputs.notes }}
+
             The copier starts in dry run; live copying needs "Go live" and the master login.
           releaseDraft: false
           prerelease: false
