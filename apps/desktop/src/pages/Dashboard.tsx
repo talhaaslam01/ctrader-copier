@@ -1,10 +1,12 @@
 import { Alert, Anchor, Button, Card, Group, Loader, SimpleGrid, Stack, Text, Title } from '@mantine/core';
-import { IconChartCandle, IconClockHour4, IconCopy, IconInfoCircle, IconListCheck, IconRefresh } from '@tabler/icons-react';
+import { IconChartCandle, IconClockHour4, IconCopy, IconListCheck, IconRefresh } from '@tabler/icons-react';
 import { AccountCard } from '../components/AccountCard';
 import { ActivityList } from '../components/ActivityList';
 import { CopierControl } from '../components/CopierControl';
+import { InfoNote } from '../components/InfoNote';
 import { PageHeader } from '../components/PageHeader';
 import { StatCard } from '../components/StatCard';
+import { accountName } from '../lib/accounts';
 import { averageLatency } from '../lib/format';
 import { useNavigate } from '../nav';
 import { useCopier } from '../state/CopierContext';
@@ -20,7 +22,7 @@ function Onboarding() {
   ];
   if (steps.every((s) => s.done)) return null;
   return (
-    <Alert color="blue" variant="light" icon={<IconInfoCircle />} title="Finish setting up" mb="lg">
+    <InfoNote title="Finish setting up" mb="lg">
       <Stack gap={4}>
         {steps.map((s, i) => (
           <Text key={i} size="sm" td={s.done ? 'line-through' : undefined} c={s.done ? 'dimmed' : undefined}>
@@ -35,9 +37,11 @@ function Onboarding() {
           </Text>
         ))}
       </Stack>
-    </Alert>
+    </InfoNote>
   );
 }
+
+const ROLE_ORDER = { master: 0, follower: 1, unused: 2 } as const;
 
 export function Dashboard() {
   const { overview, accounts, accountsLoading, accountsError, refreshAccounts, snapshot, activity, status } = useCopier();
@@ -45,40 +49,35 @@ export function Dashboard() {
   const settings = overview?.settings ?? null;
   const latency = averageLatency(activity);
   const actions = activity.filter((e) => e.type === 'action').length;
-  const copies = snapshot.followers.length;
   const simulated = snapshot.followers.filter((f) => f.simulated).length;
 
-  const role = (login: number | null) =>
+  const role = (login: number | null): keyof typeof ROLE_ORDER =>
     login == null || !settings ? 'unused' : login === settings.master ? 'master' : settings.followers.some((f) => f.login === login) ? 'follower' : 'unused';
-  const sorted = [...(accounts ?? [])].sort((a, b) => {
-    const order = { master: 0, follower: 1, unused: 2 };
-    return order[role(a.login)] - order[role(b.login)];
-  });
+  const sorted = [...(accounts ?? [])].sort((a, b) => ROLE_ORDER[role(a.login)] - ROLE_ORDER[role(b.login)]);
 
   return (
     <>
-      <PageHeader title="Dashboard" description="Copier status, accounts and what happened recently." />
+      <PageHeader title="Dashboard" description="Copier status, your accounts and recent activity." />
       <Onboarding />
-      <Stack gap="lg">
+      <Stack gap="xl">
         <CopierControl />
 
-        <SimpleGrid cols={{ base: 2, md: 4 }}>
-          <StatCard label="Master positions" value={snapshot.master.length} icon={<IconChartCandle size={20} />} hint={status.state === 'running' ? 'open now' : 'copier stopped'} />
+        <SimpleGrid cols={{ base: 2, md: 4 }} spacing="md">
+          <StatCard label="Master positions" value={snapshot.master.length} icon={<IconChartCandle size={18} stroke={1.7} />} hint={status.state === 'running' ? 'Open now' : 'Copier stopped'} />
           <StatCard
             label="Follower copies"
-            value={copies}
-            icon={<IconCopy size={20} />}
-            color="violet"
-            hint={simulated > 0 ? `${simulated} simulated (dry run)` : 'open now'}
+            value={snapshot.followers.length}
+            icon={<IconCopy size={18} stroke={1.7} />}
+            hint={simulated > 0 ? `${simulated} simulated in dry run` : 'Open now'}
           />
-          <StatCard label="Actions" value={actions} icon={<IconListCheck size={20} />} color="cyan" hint="orders sent or simulated" />
-          <StatCard label="Copy latency" value={latency != null ? `${latency} ms` : '—'} icon={<IconClockHour4 size={20} />} color="grape" hint="average, master fill → follower fill" />
+          <StatCard label="Actions" value={actions} icon={<IconListCheck size={18} stroke={1.7} />} hint="Orders sent or simulated" />
+          <StatCard label="Copy latency" value={latency != null ? `${latency} ms` : '—'} icon={<IconClockHour4 size={18} stroke={1.7} />} hint="Master fill → follower fill" />
         </SimpleGrid>
 
         <div>
           <Group justify="space-between" mb="sm">
             <Title order={4}>Accounts</Title>
-            <Button variant="subtle" size="xs" leftSection={<IconRefresh size={14} />} onClick={refreshAccounts} loading={accountsLoading} disabled={!overview?.signedIn}>
+            <Button variant="subtle" color="gray" size="xs" leftSection={<IconRefresh size={14} />} onClick={refreshAccounts} loading={accountsLoading} disabled={!overview?.signedIn}>
               Refresh
             </Button>
           </Group>
@@ -97,18 +96,24 @@ export function Dashboard() {
               </Text>
             )
           ) : (
-            <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }}>
+            <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
               {sorted.map((a) => (
-                <AccountCard key={a.ctidTraderAccountId} account={a} role={role(a.login)} follower={settings?.followers.find((f) => f.login === a.login)} />
+                <AccountCard
+                  key={a.ctidTraderAccountId}
+                  account={a}
+                  role={role(a.login)}
+                  name={accountName(settings, a.login)}
+                  follower={settings?.followers.find((f) => f.login === a.login)}
+                />
               ))}
             </SimpleGrid>
           )}
         </div>
 
         <Card padding={0}>
-          <Group justify="space-between" p="md" pb="xs">
+          <Group justify="space-between" px="lg" pt="md" pb="xs">
             <Title order={4}>Recent activity</Title>
-            <Button variant="subtle" size="xs" onClick={() => navigate('activity')}>
+            <Button variant="subtle" color="gray" size="xs" onClick={() => navigate('activity')}>
               View all
             </Button>
           </Group>

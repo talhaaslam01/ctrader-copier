@@ -1,21 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import type { ActivityEntry } from '../api/types';
-import { averageLatency, describeEvent, formatDuration, formatPrice, statusLook } from './format';
+import { averageLatency, describeEvent, formatDuration, formatMoney, formatPrice, statusLook, titleCase } from './format';
 
 const at = (e: object, id = 1) => ({ id, timeMs: 0, ...e }) as ActivityEntry;
 
 describe('describeEvent', () => {
   it('labels dry-run actions as "would" and live ones as sent', () => {
     const dry = describeEvent(at({ type: 'action', mode: 'dryRun', login: 7, description: 'OPEN BUY 1.00 lots EURUSD' }));
-    expect(dry).toMatchObject({ kind: 'dryRun', label: 'DRY RUN', account: 7, text: 'Would open BUY 1.00 lots EURUSD' });
+    expect(dry).toMatchObject({ kind: 'dryRun', label: 'Dry run', account: 7, text: 'Would open BUY 1.00 lots EURUSD' });
     const live = describeEvent(at({ type: 'action', mode: 'live', login: 7, description: 'OPEN BUY 1.00 lots EURUSD' }));
-    expect(live).toMatchObject({ kind: 'sent', label: 'SENT', text: 'OPEN BUY 1.00 lots EURUSD' });
+    expect(live).toMatchObject({ kind: 'sent', label: 'Sent', text: 'OPEN BUY 1.00 lots EURUSD' });
   });
 
   it('covers every event type', () => {
     expect(describeEvent(at({ type: 'masterChange', description: 'master opened X' })).text).toBe('Master opened X');
-    expect(describeEvent(at({ type: 'notice', login: 7, kind: 'skipped', message: 'm' })).label).toBe('SKIPPED');
-    expect(describeEvent(at({ type: 'notice', login: 7, kind: 'adjusted', message: 'm' })).label).toBe('ADJUSTED');
+    expect(describeEvent(at({ type: 'notice', login: 7, kind: 'skipped', message: 'm' })).label).toBe('Skipped');
+    expect(describeEvent(at({ type: 'notice', login: 7, kind: 'adjusted', message: 'm' })).label).toBe('Adjusted');
     expect(describeEvent(at({ type: 'actionFailed', login: 7, description: 'OPEN', error: 'NOT_ENOUGH_MONEY' })).text).toContain('NOT_ENOUGH_MONEY');
     expect(describeEvent(at({ type: 'followerFilled', login: 7, masterPositionId: 1, positionId: 2, latencyMs: 150 })).text).toContain('150 ms');
     expect(describeEvent(at({ type: 'warning', message: 'connection lost' })).kind).toBe('warning');
@@ -46,5 +46,8 @@ describe('helpers', () => {
     expect(statusLook({ state: 'running', mode: 'dryRun', error: null, startedAtMs: 0 }).label).toBe('Dry run');
     expect(statusLook({ state: 'running', mode: 'live', error: null, startedAtMs: 0 }).label).toBe('Live');
     expect(statusLook({ state: 'stopped', mode: null, error: null, startedAtMs: null }).label).toBe('Stopped');
+    expect(formatMoney(100000, 'USD')).toMatch(/^100.000\.00 USD$/);
+    expect(formatMoney(null, 'USD')).toBe('—');
+    expect(titleCase('SPREAD BETTING')).toBe('Spread Betting');
   });
 });

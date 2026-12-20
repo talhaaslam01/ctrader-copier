@@ -1,5 +1,4 @@
 import {
-  Alert,
   Badge,
   Button,
   Card,
@@ -17,10 +16,11 @@ import {
 } from '@mantine/core';
 import { useForm } from '@mantine/form';
 import { notifications } from '@mantine/notifications';
-import { IconCheck, IconInfoCircle, IconKey, IconLogin, IconLogout } from '@tabler/icons-react';
+import { IconCheck, IconKey, IconLogin, IconLogout } from '@tabler/icons-react';
 import { useState } from 'react';
 import { errorMessage } from '../api/backend';
 import type { CredentialsInfo } from '../api/types';
+import { InfoNote } from '../components/InfoNote';
 import { PageHeader } from '../components/PageHeader';
 import { useCopier } from '../state/CopierContext';
 
@@ -48,7 +48,7 @@ function CredentialsCard({ info, onSaved }: { info: CredentialsInfo; onSaved(): 
       await backend.saveCredentials({ clientId: v.clientId, clientSecret: v.clientSecret.trim() || null, redirectUri: v.redirectUri });
       form.setFieldValue('clientSecret', '');
       form.resetDirty();
-      notifications.show({ color: 'teal', title: 'Credentials saved', message: 'Now sign in with your cTrader ID.' });
+      notifications.show({ color: 'green', title: 'Credentials saved', message: 'Now sign in with your cTrader ID.' });
       onSaved();
     } catch (e) {
       notifications.show({ color: 'red', title: 'Could not save', message: errorMessage(e) });
@@ -59,15 +59,15 @@ function CredentialsCard({ info, onSaved }: { info: CredentialsInfo; onSaved(): 
     <Card>
       <Group justify="space-between" mb={4}>
         <Title order={4}>Open API application</Title>
-        {info.source !== 'none' && <Badge color="teal" leftSection={<IconCheck size={12} />}>Configured</Badge>}
+        {info.source !== 'none' && <Badge color="green" leftSection={<IconCheck size={12} />}>Configured</Badge>}
       </Group>
       <Text size="sm" c="dimmed" mb="md">
         From your app at openapi.ctrader.com. The redirect URI must match one registered there exactly.
       </Text>
       {fromEnv && (
-        <Alert color="blue" variant="light" icon={<IconInfoCircle />} mb="md">
+        <InfoNote mb="md">
           These come from environment variables / <Code>.env</Code>, which take priority. Edit them there.
-        </Alert>
+        </InfoNote>
       )}
       <form onSubmit={save}>
         <Stack gap="sm" maw={560}>
@@ -109,7 +109,7 @@ function SignInCard({ signedIn, canSignIn, onChanged }: { signedIn: boolean; can
     setPasteError(null);
     try {
       const n = await backend.signIn();
-      notifications.show({ color: 'teal', title: 'Signed in', message: `Access granted to ${n} account${n === 1 ? '' : 's'}.` });
+      notifications.show({ color: 'green', title: 'Signed in', message: `Access granted to ${n} account${n === 1 ? '' : 's'}.` });
       onChanged();
       void refreshAccounts();
     } catch (e) {
@@ -141,7 +141,7 @@ function SignInCard({ signedIn, canSignIn, onChanged }: { signedIn: boolean; can
     <Card>
       <Group justify="space-between" mb={4}>
         <Title order={4}>cTrader account</Title>
-        {signedIn ? <Badge color="teal" leftSection={<IconCheck size={12} />}>Signed in</Badge> : <Badge color="gray">Not signed in</Badge>}
+        {signedIn ? <Badge color="green" leftSection={<IconCheck size={12} />}>Signed in</Badge> : <Badge color="gray">Not signed in</Badge>}
       </Group>
       <Text size="sm" c="dimmed" mb="md">
         Sign in with your cTrader ID and grant access to every FTMO account you want to copy between. If you add a new account later, sign in again to
@@ -163,7 +163,7 @@ function SignInCard({ signedIn, canSignIn, onChanged }: { signedIn: boolean; can
         </Text>
       )}
 
-      <Modal opened={waiting} onClose={() => void backend.cancelSignIn()} title={<Text fw={700}>Sign in with cTrader</Text>} centered size="lg">
+      <Modal opened={waiting} onClose={() => void backend.cancelSignIn()} title={<Text fw={600}>Sign in with cTrader</Text>} centered size="lg" radius="lg">
         <Stack>
           <Group gap="sm">
             <Loader size="sm" />

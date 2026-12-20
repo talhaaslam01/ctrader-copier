@@ -181,7 +181,7 @@ async fn accounts(data_dir: &std::path::Path) -> Result<()> {
         bail!("the token has no accounts – run `copier login` and grant access to your FTMO accounts");
     }
 
-    println!("{:<12} {:<12} {:<6} {:<16} {:<8} {:>14}  LEVERAGE", "LOGIN", "CTID ACC ID", "ENV", "BROKER", "TYPE", "BALANCE");
+    println!("{:<12} {:<12} {:<6} {:<16} {:<8} {:>14} {:<4}  LEVERAGE", "LOGIN", "CTID ACC ID", "ENV", "BROKER", "TYPE", "BALANCE", "CCY");
     for env in [Environment::Demo, Environment::Live] {
         let in_env: Vec<_> = list.iter().filter(|a| a.environment() == env).collect();
         if in_env.is_empty() {
@@ -197,16 +197,20 @@ async fn accounts(data_dir: &std::path::Path) -> Result<()> {
             let login = acc.trader_login.map(|l| l.to_string()).unwrap_or_else(|| "?".into());
             let broker = acc.broker.as_deref().unwrap_or("?");
             match row {
-                Ok(t) => println!(
-                    "{:<12} {:<12} {:<6} {:<16} {:<8} {:>14.2}  1:{}",
-                    login,
-                    acc.ctid_trader_account_id,
-                    env,
-                    broker,
-                    display::account_type(t.account_type),
-                    api::money(t.balance, t.money_digits),
-                    t.leverage_in_cents.unwrap_or(0) / 100,
-                ),
+                Ok(t) => {
+                    let ccy = client.asset_name(acc.ctid_trader_account_id, t.deposit_asset_id).await.ok().flatten();
+                    println!(
+                        "{:<12} {:<12} {:<6} {:<16} {:<8} {:>14.2} {:<4}  1:{}",
+                        login,
+                        acc.ctid_trader_account_id,
+                        env,
+                        broker,
+                        display::account_type(t.account_type),
+                        api::money(t.balance, t.money_digits),
+                        ccy.as_deref().unwrap_or("?"),
+                        t.leverage_in_cents.unwrap_or(0) / 100,
+                    )
+                }
                 Err(e) => println!("{login:<12} {:<12} {env:<6} {broker:<16} error: {e}", acc.ctid_trader_account_id),
             }
         }

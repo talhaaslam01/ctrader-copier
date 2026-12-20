@@ -4,6 +4,7 @@
 //! unless the caller explicitly asks for live mode (CLI `--live`), so editing a
 //! file can never arm the copier by accident.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,8 @@ use crate::copy::volume::VolumeRules;
 use crate::error::{Error, Result};
 
 pub const SETTINGS_FILE: &str = "copier.toml";
+/// Longest allowed account name.
+pub const MAX_NAME_LEN: usize = 60;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +25,9 @@ pub struct CopierSettings {
     pub master: i64,
     #[serde(default)]
     pub followers: Vec<FollowerSettings>,
+    /// Optional display names, keyed by account login (as text).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub names: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -156,8 +162,21 @@ impl CopierSettings {
         Self::from_toml(&text)
     }
 
+    /// The display name given to an account, if any.
+    pub fn name(&self, login: i64) -> Option<&str> {
+        self.names.get(&login.to_string()).map(String::as_str).filter(|n| !n.is_empty())
+    }
+
     pub fn validate(&self) -> Result<()> {
         let bad = |msg: String| Err(Error::Config(format!("{SETTINGS_FILE}: {msg}")));
+        for (login, name) in &self.names {
+            if login.parse::<i64>().is_err() {
+                return bad(format!("names: \"{login}\" is not an account login"));
+            }
+            if name.chars().count() > MAX_NAME_LEN {
+                return bad(format!("names: the name for {login} is longer than {MAX_NAME_LEN} characters"));
+            }
+        }
         let mut seen = std::collections::HashSet::new();
         for f in &self.followers {
             if f.login == self.master {
@@ -187,6 +206,14 @@ impl CopierSettings {
              # Live copying requires starting it explicitly with `copier run --live`.\n\n",
         );
         out.push_str(&format!("# Login number of the account whose trades are copied.\nmaster = {}\n", self.master));
+        // `[names]` must come before the `[[followers]]` array of tables.
+        let names: Vec<_> = self.names.iter().filter(|(_, n)| !n.trim().is_empty()).collect();
+        if !names.is_empty() {
+            out.push_str("\n# Display names for accounts (login = \"name\").\n[names]\n");
+            for (login, name) in names {
+                out.push_str(&format!("{login} = {}\n", toml::Value::String(name.trim().to_owned())));
+            }
+        }
         for f in &self.followers {
             out.push_str(&format!(
                 "\n[[followers]]\nlogin = {}\nenabled = {}\n# follower lots = master lots × multiplier\nmultiplier = {}\n\
@@ -241,7 +268,11 @@ mod tests {
         let mut f = FollowerSettings::new(5_100_002);
         f.max_lots = Some(2.5);
         f.symbols = Some(vec!["EURUSD".into()]);
-        let s = CopierSettings { master: 5_100_001, followers: vec![f, FollowerSettings::new(42)] };
+        let s = CopierSettings {
+            master: 5_100_001,
+            followers: vec![f, FollowerSettings::new(42)],
+            names: BTreeMap::from([("5100001".into(), "FTMO 10k \"Challenge\"".into()), ("42".into(), "Funded 200k".into())]),
+        };
         let text = s.to_commented_toml();
         assert!(text.contains("DRY-RUN"));
         assert_eq!(CopierSettings::from_toml(&text).unwrap(), s);
@@ -271,16 +302,16 @@ mod tests {
         let accounts = [account(1, 10), account(2, 20), account(3, 30)];
         let mut off = FollowerSettings::new(3);
         off.enabled = false;
-        let s = CopierSettings { master: 1, followers: vec![FollowerSettings::new(2), off] };
+        let s = CopierSettings { master: 1, followers: vec![FollowerSettings::new(2), off], names: BTreeMap::new() };
         let r = s.resolve(&accounts).unwrap();
         assert_eq!(r.master.ctid_trader_account_id, 10);
         assert_eq!(r.followers.len(), 1);
         assert_eq!(r.followers[0].0.ctid_trader_account_id, 20);
         assert_eq!(r.all().len(), 2);
 
-        let missing = CopierSettings { master: 1, followers: vec![FollowerSettings::new(9)] };
+        let missing = CopierSettings { master: 1, followers: vec![FollowerSettings::new(9)], names: BTreeMap::new() };
         assert!(missing.resolve(&accounts).unwrap_err().to_string().contains("9"));
-        let none = CopierSettings { master: 1, followers: vec![] };
+        let none = CopierSettings { master: 1, followers: vec![], names: BTreeMap::new() };
         assert!(none.resolve(&accounts).unwrap_err().to_string().contains("no enabled followers"));
     }
 
@@ -288,11 +319,22 @@ mod tests {
     fn save_and_load_optional() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(CopierSettings::load_optional(dir.path()).unwrap(), None);
-        let s = CopierSettings { master: 1, followers: vec![FollowerSettings::new(2)] };
+        let s = CopierSettings { master: 1, followers: vec![FollowerSettings::new(2)], names: BTreeMap::new() };
         s.save(dir.path()).unwrap();
         assert_eq!(CopierSettings::load_optional(dir.path()).unwrap(), Some(s));
-        let bad = CopierSettings { master: 1, followers: vec![FollowerSettings::new(1)] };
+        let bad = CopierSettings { master: 1, followers: vec![FollowerSettings::new(1)], names: BTreeMap::new() };
         assert!(bad.save(dir.path()).is_err());
+    }
+
+    #[test]
+    fn account_names() {
+        let s = CopierSettings::from_toml("master = 1\n\n[names]\n1 = \"FTMO 10k\"\n2 = \"\"\n\n[[followers]]\nlogin = 2\n").unwrap();
+        assert_eq!(s.name(1), Some("FTMO 10k"));
+        assert_eq!(s.name(2), None, "empty names are treated as unnamed");
+        assert_eq!(s.name(3), None);
+        let long = format!("master = 1\n[names]\n1 = \"{}\"\n", "x".repeat(MAX_NAME_LEN + 1));
+        assert!(CopierSettings::from_toml(&long).unwrap_err().to_string().contains("longer"));
+        assert!(CopierSettings::from_toml("master = 1\n[names]\nabc = \"x\"\n").unwrap_err().to_string().contains("not an account login"));
     }
 
     #[test]

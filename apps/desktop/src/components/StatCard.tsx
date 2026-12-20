@@ -1,27 +1,23 @@
-import { Group, Paper, Text, ThemeIcon } from '@mantine/core';
+import { Group, Paper, Text } from '@mantine/core';
 import type { ReactNode } from 'react';
 
-export function StatCard({ label, value, hint, icon, color = 'teal' }: { label: string; value: ReactNode; hint?: ReactNode; icon: ReactNode; color?: string }) {
+export function StatCard({ label, value, hint, icon }: { label: string; value: ReactNode; hint?: ReactNode; icon: ReactNode }) {
   return (
     <Paper withBorder p="md">
-      <Group justify="space-between" align="flex-start" wrap="nowrap">
-        <div>
-          <Text size="xs" c="dimmed" tt="uppercase" fw={600} lts={0.4}>
-            {label}
-          </Text>
-          <Text fw={700} fz={26} className="tabular" mt={4} lh={1.1}>
-            {value}
-          </Text>
-          {hint && (
-            <Text size="xs" c="dimmed" mt={4}>
-              {hint}
-            </Text>
-          )}
-        </div>
-        <ThemeIcon variant="light" color={color} size={38} radius="md">
+      <Group justify="space-between" align="center" wrap="nowrap" mb={6}>
+        <Text className="eyebrow">{label}</Text>
+        <Text c="dimmed" lh={0}>
           {icon}
-        </ThemeIcon>
+        </Text>
       </Group>
+      <Text fw={600} fz={24} className="tabular" lh={1.2}>
+        {value}
+      </Text>
+      {hint && (
+        <Text size="xs" c="dimmed" mt={2}>
+          {hint}
+        </Text>
+      )}
     </Paper>
   );
 }

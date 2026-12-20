@@ -1,25 +1,34 @@
-import { Badge, Group, ScrollArea, Table, Text } from '@mantine/core';
+import { Group, ScrollArea, Table, Text } from '@mantine/core';
 import type { ActivityEntry } from '../api/types';
+import { AccountName } from '../lib/accounts';
 import { describeEvent, formatTime } from '../lib/format';
 
-/** Newest-first activity table. */
+/** Newest-first activity table with a colored dot per type. */
 export function ActivityList({ entries, limit, height }: { entries: ActivityEntry[]; limit?: number; height?: number | string }) {
   const rows = [...entries].reverse().slice(0, limit ?? entries.length);
   if (rows.length === 0) {
     return (
-      <Text c="dimmed" size="sm" ta="center" py="xl">
+      <Text c="dimmed" size="sm" ta="center" py={40}>
         No activity yet. Start the copier to see what it does.
       </Text>
     );
   }
   const table = (
-    <Table verticalSpacing={8} highlightOnHover stickyHeader={!!height}>
+    <Table highlightOnHover stickyHeader={!!height} verticalSpacing={10}>
       <Table.Thead>
         <Table.Tr>
-          <Table.Th w={90}>Time</Table.Th>
-          <Table.Th w={110}>Type</Table.Th>
-          <Table.Th w={100}>Account</Table.Th>
-          <Table.Th>Details</Table.Th>
+          <Table.Th w={84}>
+            <Text className="eyebrow">Time</Text>
+          </Table.Th>
+          <Table.Th w={112}>
+            <Text className="eyebrow">Type</Text>
+          </Table.Th>
+          <Table.Th w={190}>
+            <Text className="eyebrow">Account</Text>
+          </Table.Th>
+          <Table.Th>
+            <Text className="eyebrow">Details</Text>
+          </Table.Th>
         </Table.Tr>
       </Table.Thead>
       <Table.Tbody>
@@ -33,19 +42,18 @@ export function ActivityList({ entries, limit, height }: { entries: ActivityEntr
                 </Text>
               </Table.Td>
               <Table.Td>
-                <Badge color={d.color} size="sm" fullWidth>
-                  {d.label}
-                </Badge>
-              </Table.Td>
-              <Table.Td>
-                <Text size="sm" className="tabular">
-                  {d.account ?? (d.kind === 'master' ? 'master' : '')}
-                </Text>
-              </Table.Td>
-              <Table.Td>
-                <Group gap={6} wrap="nowrap">
-                  <Text size="sm">{d.text}</Text>
+                <Group gap={8} wrap="nowrap">
+                  <Text c={d.color === 'gray' ? 'dimmed' : d.color} lh={0}>
+                    <span className="dot" />
+                  </Text>
+                  <Text size="sm" fw={500}>
+                    {d.label}
+                  </Text>
                 </Group>
+              </Table.Td>
+              <Table.Td>{d.account != null ? <AccountName login={d.account} /> : <Text size="sm" c="dimmed">{d.kind === 'master' ? 'Master' : '—'}</Text>}</Table.Td>
+              <Table.Td>
+                <Text size="sm">{d.text}</Text>
               </Table.Td>
             </Table.Tr>
           );

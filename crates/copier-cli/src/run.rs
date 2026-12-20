@@ -30,7 +30,7 @@ pub async fn init(data_dir: &Path, master: i64, force: bool) -> Result<()> {
         .filter(|login| *login != master)
         .map(FollowerSettings::new)
         .collect();
-    let settings = CopierSettings { master, followers };
+    let settings = CopierSettings { master, followers, names: Default::default() };
     settings.validate()?;
     settings.save(data_dir)?;
     println!("✔ Wrote {}", path.display());

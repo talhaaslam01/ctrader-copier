@@ -29,6 +29,11 @@ test('every page renders without errors, in dark and light themes', async ({ pag
   await page.getByText('Copy settings', { exact: true }).first().click();
   await expect(page.getByTestId('follower-5100002')).toBeVisible();
   await shot(page, '05-copy-settings-dark');
+  await page.getByRole('combobox', { name: 'Account' }).click();
+  await expect(page.getByRole('option').first()).toBeVisible();
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: `${dir}/05b-account-picker-dark.png` });
+  await page.keyboard.press('Escape');
 
   await page.getByText('Settings', { exact: true }).first().click();
   await shot(page, '06-settings-dark');
@@ -38,6 +43,8 @@ test('every page renders without errors, in dark and light themes', async ({ pag
   await shot(page, '07-dashboard-light');
   await page.getByText('Positions', { exact: true }).first().click();
   await shot(page, '08-positions-light');
+  await page.getByText('Copy settings', { exact: true }).first().click();
+  await shot(page, '08b-copy-settings-light');
 
   await page.getByText('Dashboard', { exact: true }).first().click();
   await page.getByRole('button', { name: 'Stop' }).click();

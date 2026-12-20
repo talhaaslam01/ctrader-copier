@@ -13,7 +13,7 @@ import { Followers } from './pages/Followers';
 import { Positions } from './pages/Positions';
 import { Settings } from './pages/Settings';
 import { CopierProvider, useCopier } from './state/CopierContext';
-import { theme } from './theme';
+import { cssVariablesResolver, theme } from './theme';
 
 const PAGES: { id: Page; label: string; icon: typeof IconActivity }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: IconLayoutDashboard },
@@ -25,26 +25,26 @@ const PAGES: { id: Page; label: string; icon: typeof IconActivity }[] = [
 
 function Shell() {
   const [page, setPage] = useState<Page>('dashboard');
-  const { backend, snapshot, activity } = useCopier();
+  const { backend, snapshot } = useCopier();
   const counts: Partial<Record<Page, number>> = { positions: snapshot.master.length || undefined };
 
   return (
     <NavContext.Provider value={setPage}>
-      <AppShell header={{ height: 58 }} navbar={{ width: 236, breakpoint: 0 }} padding="lg">
+      <AppShell header={{ height: 52 }} navbar={{ width: 220, breakpoint: 0 }} padding="xl">
         <AppShell.Header>
-          <Group h="100%" px="lg" justify="space-between" wrap="nowrap">
-            <Group gap="sm" wrap="nowrap">
-              <AppLogo size={30} />
-              <Text fw={700} size="lg">
+          <Group h="100%" px="md" justify="space-between" wrap="nowrap">
+            <Group gap={10} wrap="nowrap">
+              <AppLogo size={24} />
+              <Text fw={600} size="md">
                 cTrader Copier
               </Text>
               {backend.isDemo && (
-                <Badge color="yellow" variant="outline" size="sm" title="Running in a browser with sample data; nothing connects to cTrader">
+                <Badge color="gray" variant="outline" size="sm" title="Running in a browser with sample data; nothing connects to cTrader">
                   Demo data
                 </Badge>
               )}
             </Group>
-            <Group gap="sm" wrap="nowrap">
+            <Group gap="xs" wrap="nowrap">
               <StatusBadge />
               <ColorSchemeToggle />
             </Group>
@@ -53,21 +53,20 @@ function Shell() {
 
         <AppShell.Navbar p="sm">
           <AppShell.Section grow component={ScrollArea}>
-            <Stack gap={4}>
+            <Stack gap={2}>
               {PAGES.map((p) => (
                 <NavLink
                   key={p.id}
                   label={p.label}
-                  leftSection={<p.icon size={19} stroke={1.6} />}
+                  leftSection={<p.icon size={18} stroke={1.7} />}
                   active={page === p.id}
                   onClick={() => setPage(p.id)}
-                  variant="light"
-                  style={{ borderRadius: 'var(--mantine-radius-md)' }}
+                  variant="subtle"
                   rightSection={
                     counts[p.id] ? (
-                      <Badge size="sm" circle>
+                      <Text size="xs" c="dimmed" className="tabular">
                         {counts[p.id]}
-                      </Badge>
+                      </Text>
                     ) : null
                   }
                 />
@@ -75,19 +74,14 @@ function Shell() {
             </Stack>
           </AppShell.Section>
           <AppShell.Section>
-            <Box px="sm" py="xs">
-              <Text size="xs" c="dimmed">
-                {activity.length} activity entries
-              </Text>
-              <Text size="xs" c="dimmed">
-                v0.1.0
-              </Text>
-            </Box>
+            <Text size="xs" c="dimmed" px="sm" py="xs">
+              Version 0.1.0
+            </Text>
           </AppShell.Section>
         </AppShell.Navbar>
 
         <AppShell.Main>
-          <Box maw={1280} mx="auto">
+          <Box maw={1200} mx="auto">
             {page === 'dashboard' && <Dashboard />}
             {page === 'followers' && <Followers />}
             {page === 'positions' && <Positions />}
@@ -102,7 +96,7 @@ function Shell() {
 
 export default function App({ backend }: { backend: Backend }) {
   return (
-    <MantineProvider theme={theme} defaultColorScheme="dark">
+    <MantineProvider theme={theme} cssVariablesResolver={cssVariablesResolver} defaultColorScheme="dark">
       <Notifications position="bottom-right" />
       <CopierProvider backend={backend}>
         <Shell />

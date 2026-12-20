@@ -10,9 +10,10 @@ export function StatusBadge() {
   return (
     <Badge
       size="lg"
+      radius="xl"
       color={look.color}
       variant={running ? 'light' : 'default'}
-      leftSection={<span className={running ? 'pulse-dot' : 'static-dot'} />}
+      leftSection={<span className={running ? 'dot dot-pulse' : 'dot'} />}
       title={look.description}
       data-testid="status-badge"
     >

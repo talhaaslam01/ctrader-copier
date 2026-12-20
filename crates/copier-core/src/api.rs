@@ -94,6 +94,14 @@ impl Client {
         Ok(res.trader)
     }
 
+    /// Name of an asset (e.g. the deposit currency) by id.
+    pub async fn asset_name(&self, account_id: i64, asset_id: i64) -> Result<Option<String>> {
+        let res: proto::ProtoOaAssetListRes = self
+            .request(proto::ProtoOaAssetListReq { ctid_trader_account_id: account_id, ..Default::default() })
+            .await?;
+        Ok(res.asset.into_iter().find(|a| a.asset_id == asset_id).map(|a| a.display_name.unwrap_or(a.name)))
+    }
+
     /// Open positions and pending orders.
     pub async fn reconcile(&self, account_id: i64) -> Result<proto::ProtoOaReconcileRes> {
         self.request(proto::ProtoOaReconcileReq { ctid_trader_account_id: account_id, ..Default::default() })

@@ -1,27 +1,58 @@
-/* Small global additions on top of Mantine's styles. */
+/* Global additions on top of Mantine's styles. */
+body {
+  font-feature-settings: 'cv11', 'ss01';
+  -webkit-font-smoothing: antialiased;
+}
+
 .tabular {
   font-variant-numeric: tabular-nums;
 }
 
+/* Navigation: quiet active state with a thin accent bar. */
+.nav-link {
+  border-radius: var(--mantine-radius-md);
+  color: var(--mantine-color-dimmed);
+  font-weight: 500;
+}
+.nav-link:hover {
+  color: var(--mantine-color-text);
+}
+.nav-link[data-active] {
+  background: var(--mantine-color-default-hover);
+  color: var(--mantine-color-text);
+  box-shadow: inset 2px 0 0 var(--mantine-primary-color-filled);
+}
+.nav-link[data-active] svg {
+  color: var(--mantine-primary-color-filled);
+}
+
+/* Light mode: soft elevation instead of strong borders. */
+[data-mantine-color-scheme='light'] .mantine-Card-root,
+[data-mantine-color-scheme='light'] .mantine-Paper-root[data-with-border] {
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+}
+
+/* Status dots. */
+.dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.dot-pulse {
+  animation: copier-pulse 1.8s infinite;
+}
 @keyframes copier-pulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 55%, transparent); }
-  70% { box-shadow: 0 0 0 7px transparent; }
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 50%, transparent); }
+  70% { box-shadow: 0 0 0 6px transparent; }
   100% { box-shadow: 0 0 0 0 transparent; }
 }
 
-.pulse-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: currentColor;
-  animation: copier-pulse 1.8s infinite;
-}
-
-.static-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: currentColor;
+/* Small uppercase section labels. */
+.eyebrow {
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 500;
+  color: var(--mantine-color-dimmed);
 }

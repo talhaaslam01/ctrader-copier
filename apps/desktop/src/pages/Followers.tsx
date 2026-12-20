@@ -14,20 +14,27 @@ import {
   Switch,
   TagsInput,
   Text,
+  TextInput,
   Title,
   Tooltip,
 } from '@mantine/core';
 import { useForm } from '@mantine/form';
 import { notifications } from '@mantine/notifications';
-import { IconDeviceFloppy, IconInfoCircle, IconPlus, IconTrash } from '@tabler/icons-react';
+import { IconDeviceFloppy, IconPlus, IconTrash } from '@tabler/icons-react';
 import { useEffect, useMemo } from 'react';
 import { errorMessage } from '../api/backend';
-import type { CopierSettings, SlTpMode } from '../api/types';
+import type { AccountSummary, CopierSettings, SlTpMode } from '../api/types';
+import { InfoNote } from '../components/InfoNote';
 import { PageHeader } from '../components/PageHeader';
+import { AccountOption, accountMeta } from '../lib/accounts';
+import { formatMoney } from '../lib/format';
 import { useCopier } from '../state/CopierContext';
+
+const MAX_NAME = 60;
 
 interface FollowerForm {
   login: number;
+  name: string;
   enabled: boolean;
   multiplier: number | string;
   slTpMode: SlTpMode;
@@ -38,30 +45,43 @@ interface FollowerForm {
 
 export interface FormValues {
   master: string | null;
+  masterName: string;
   followers: FollowerForm[];
+  /** Names of accounts not shown in the form (kept as they are). */
+  otherNames: Record<string, string>;
 }
 
 const blank = (v: number | string) => v === '' || v === null || v === undefined;
 
 export function toFormValues(settings: CopierSettings | null): FormValues {
-  if (settings) {
-    return {
-      master: String(settings.master),
-      followers: settings.followers.map((f) => ({
-        login: f.login,
-        enabled: f.enabled,
-        multiplier: f.multiplier,
-        slTpMode: f.sl_tp_mode,
-        maxSlippage: f.max_slippage_pips ?? '',
-        maxLots: f.max_lots ?? '',
-        symbols: f.symbols ?? [],
-      })),
-    };
-  }
-  return { master: null, followers: [] };
+  if (!settings) return { master: null, masterName: '', followers: [], otherNames: {} };
+  const names = settings.names ?? {};
+  const shown = new Set([settings.master, ...settings.followers.map((f) => f.login)].map(String));
+  return {
+    master: String(settings.master),
+    masterName: names[String(settings.master)] ?? '',
+    followers: settings.followers.map((f) => ({
+      login: f.login,
+      name: names[String(f.login)] ?? '',
+      enabled: f.enabled,
+      multiplier: f.multiplier,
+      slTpMode: f.sl_tp_mode,
+      maxSlippage: f.max_slippage_pips ?? '',
+      maxLots: f.max_lots ?? '',
+      symbols: f.symbols ?? [],
+    })),
+    otherNames: Object.fromEntries(Object.entries(names).filter(([login]) => !shown.has(login))),
+  };
 }
 
 export function toSettings(values: FormValues): CopierSettings {
+  const names: Record<string, string> = { ...values.otherNames };
+  const setName = (login: number | string, name: string) => {
+    if (name.trim()) names[String(login)] = name.trim();
+    else delete names[String(login)];
+  };
+  if (values.master) setName(values.master, values.masterName);
+  values.followers.forEach((f) => setName(f.login, f.name));
   return {
     master: Number(values.master),
     followers: values.followers.map((f) => ({
@@ -73,12 +93,31 @@ export function toSettings(values: FormValues): CopierSettings {
       max_lots: blank(f.maxLots) ? null : Number(f.maxLots),
       symbols: f.symbols.length ? f.symbols.map((s) => s.trim().toUpperCase()).filter(Boolean) : null,
     })),
+    names,
   };
 }
 
-function newFollower(login: number): FollowerForm {
-  return { login, enabled: true, multiplier: 1, slTpMode: 'relative', maxSlippage: 3, maxLots: '', symbols: [] };
+function newFollower(login: number, name: string): FollowerForm {
+  return { login, name, enabled: true, multiplier: 1, slTpMode: 'relative', maxSlippage: 3, maxLots: '', symbols: [] };
 }
+
+function AccountHeader({ login, name, account }: { login: number; name: string; account?: AccountSummary }) {
+  return (
+    <Stack gap={0}>
+      <Text fw={600} size="md">
+        {name.trim() || <Text span c="dimmed" fw={500}>Unnamed account</Text>}{' '}
+        <Text span c="dimmed" size="sm" fw={400} className="tabular">
+          {login}
+        </Text>
+      </Text>
+      <Text size="xs" c="dimmed">
+        {account ? `${formatMoney(account.balance, account.currency)} · ${accountMeta(account)}` : 'Account details unavailable (sign in to load them)'}
+      </Text>
+    </Stack>
+  );
+}
+
+const nameRule = (v: string) => (v.trim().length > MAX_NAME ? `At most ${MAX_NAME} characters` : null);
 
 export function Followers() {
   const { overview, accounts, status, saveSettings } = useCopier();
@@ -87,7 +126,9 @@ export function Followers() {
     initialValues: toFormValues(settings),
     validate: {
       master: (v) => (v ? null : 'Choose the master account'),
+      masterName: nameRule,
       followers: {
+        name: nameRule,
         multiplier: (v) => (!blank(v) && Number(v) > 0 ? null : 'Must be greater than 0'),
         maxSlippage: (v) => (blank(v) || Number(v) >= 0 ? null : 'Cannot be negative'),
         maxLots: (v) => (blank(v) || Number(v) > 0 ? null : 'Must be greater than 0'),
@@ -106,18 +147,32 @@ export function Followers() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings]);
 
-  const accountLabel = (login: number) => {
-    const a = accounts?.find((x) => x.login === login);
-    return a ? `${login} · ${a.broker ?? 'cTrader'} · ${a.environment}` : String(login);
+  const byLogin = useMemo(() => new Map((accounts ?? []).filter((a) => a.login).map((a) => [a.login!, a])), [accounts]);
+  const knownName = (login: number) => {
+    const v = form.values;
+    if (String(login) === v.master) return v.masterName;
+    return v.followers.find((f) => f.login === login)?.name ?? v.otherNames[String(login)] ?? settings?.names?.[String(login)] ?? '';
   };
+
   const masterOptions = useMemo(() => {
-    const logins = new Set<number>([...(accounts ?? []).flatMap((a) => (a.login ? [a.login] : [])), ...(settings ? [settings.master] : [])]);
-    return [...logins].sort().map((l) => ({ value: String(l), label: accountLabel(l) }));
+    const logins = new Set<number>([...byLogin.keys(), ...(settings ? [settings.master] : [])]);
+    return [...logins].sort().map((l) => {
+      const name = knownName(l);
+      return { value: String(l), label: name ? `${name} · ${l}` : String(l) };
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accounts, settings]);
-  const addable = (accounts ?? []).filter(
-    (a) => a.login && String(a.login) !== form.values.master && !form.values.followers.some((f) => f.login === a.login),
-  );
+  }, [byLogin, settings, form.values.masterName, form.values.followers]);
+
+  const addable = [...byLogin.values()].filter((a) => String(a.login) !== form.values.master && !form.values.followers.some((f) => f.login === a.login));
+
+  const changeMaster = (value: string | null) => {
+    const v = form.values;
+    const names = { ...v.otherNames };
+    if (v.master && v.masterName.trim()) names[v.master] = v.masterName.trim();
+    const newName = value ? (names[value] ?? v.followers.find((f) => String(f.login) === value)?.name ?? '') : '';
+    if (value) delete names[value];
+    form.setValues({ master: value, masterName: newName, otherNames: names });
+  };
 
   const submit = form.onSubmit(async (values) => {
     if (values.followers.length === 0) {
@@ -127,7 +182,11 @@ export function Followers() {
     try {
       await saveSettings(toSettings(values));
       form.resetDirty();
-      notifications.show({ color: 'teal', title: 'Settings saved', message: status.state === 'stopped' ? 'They apply the next time you start the copier.' : 'Restart the copier to apply them.' });
+      notifications.show({
+        color: 'green',
+        title: 'Settings saved',
+        message: status.state === 'stopped' ? 'They apply the next time you start the copier.' : 'Restart the copier to apply them.',
+      });
     } catch (e) {
       notifications.show({ color: 'red', title: 'Could not save', message: errorMessage(e) });
     }
@@ -143,7 +202,7 @@ export function Followers() {
             <Button variant="default" disabled={!form.isDirty()} onClick={() => form.reset()}>
               Discard changes
             </Button>
-            <Button type="submit" leftSection={<IconDeviceFloppy size={18} />} disabled={!form.isDirty()}>
+            <Button type="submit" leftSection={<IconDeviceFloppy size={16} />} disabled={!form.isDirty()}>
               Save
             </Button>
           </>
@@ -151,33 +210,61 @@ export function Followers() {
       />
       <Stack gap="lg">
         {status.state !== 'stopped' && (
-          <Alert variant="light" color="blue" icon={<IconInfoCircle />}>
-            The copier is running. Saved changes take effect after you stop and start it again.
-          </Alert>
+          <InfoNote>The copier is running. Saved changes take effect after you stop and start it again.</InfoNote>
         )}
 
         <Card>
-          <Title order={4} mb={4}>
-            Master account
-          </Title>
+          <Title order={4}>Master account</Title>
           <Text size="sm" c="dimmed" mb="md">
             Trades placed on this account are copied to the followers below.
           </Text>
-          <Select maw={420} data={masterOptions} placeholder="Choose an account" {...form.getInputProps('master')} allowDeselect={false} aria-label="Master account" />
+          <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
+            <Select
+              label="Account"
+              data={masterOptions}
+              placeholder="Choose an account"
+              searchable
+              nothingFoundMessage="No matching account"
+              allowDeselect={false}
+              maxDropdownHeight={320}
+              value={form.values.master}
+              onChange={changeMaster}
+              error={form.errors.master}
+              renderOption={({ option }) => {
+                const a = byLogin.get(Number(option.value));
+                return a ? <AccountOption account={a} name={knownName(a.login!) || null} /> : <Text size="sm">{option.label}</Text>;
+              }}
+              comboboxProps={{ width: 460, position: 'bottom-start' }}
+            />
+            <TextInput label="Name" placeholder="e.g. FTMO 10k Challenge" maxLength={MAX_NAME} {...form.getInputProps('masterName')} />
+          </SimpleGrid>
+          {form.values.master && (
+            <Text size="xs" c="dimmed" mt="sm">
+              {(() => {
+                const a = byLogin.get(Number(form.values.master));
+                return a ? `${formatMoney(a.balance, a.currency)} · ${accountMeta(a)}` : '';
+              })()}
+            </Text>
+          )}
         </Card>
 
-        <Group justify="space-between">
-          <Title order={4}>Followers</Title>
-          <Menu position="bottom-end" disabled={addable.length === 0}>
+        <Group justify="space-between" mt="xs">
+          <div>
+            <Title order={4}>Followers</Title>
+            <Text size="sm" c="dimmed">
+              Accounts that copy the master.
+            </Text>
+          </div>
+          <Menu position="bottom-end" width={440} disabled={addable.length === 0}>
             <Menu.Target>
-              <Button variant="light" leftSection={<IconPlus size={16} />} disabled={addable.length === 0}>
+              <Button variant="default" leftSection={<IconPlus size={16} />} disabled={addable.length === 0}>
                 Add follower
               </Button>
             </Menu.Target>
             <Menu.Dropdown>
               {addable.map((a) => (
-                <Menu.Item key={a.login} onClick={() => form.insertListItem('followers', newFollower(a.login!))}>
-                  {accountLabel(a.login!)}
+                <Menu.Item key={a.login} onClick={() => form.insertListItem('followers', newFollower(a.login!, knownName(a.login!)))}>
+                  <AccountOption account={a} name={knownName(a.login!) || null} />
                 </Menu.Item>
               ))}
             </Menu.Dropdown>
@@ -191,33 +278,35 @@ export function Followers() {
         )}
 
         {form.values.followers.map((f, i) => (
-          <Card key={f.login} data-testid={`follower-${f.login}`} style={{ opacity: f.enabled ? 1 : 0.7 }}>
-            <Group justify="space-between" mb="md">
-              <Group gap="sm">
-                <Text fw={700} fz="lg" className="tabular">
-                  {f.login}
-                </Text>
-                <Text size="sm" c="dimmed">
-                  {accountLabel(f.login).split(' · ').slice(1).join(' · ')}
-                </Text>
+          <Card key={f.login} data-testid={`follower-${f.login}`}>
+            <Group justify="space-between" align="flex-start" mb="lg" wrap="nowrap">
+              <Group gap="sm" align="flex-start">
+                <AccountHeader login={f.login} name={f.name} account={byLogin.get(f.login)} />
                 {!f.enabled && <Badge color="gray">Paused</Badge>}
-                {form.errors[`followers.${i}.login`] && (
-                  <Text c="red" size="sm">
-                    {form.errors[`followers.${i}.login`]}
-                  </Text>
-                )}
               </Group>
-              <Group gap="sm">
+              <Group gap="md" wrap="nowrap">
                 <Switch label="Copy to this account" {...form.getInputProps(`followers.${i}.enabled`, { type: 'checkbox' })} />
                 <Tooltip label="Remove follower">
-                  <ActionIcon variant="subtle" color="red" aria-label={`Remove follower ${f.login}`} onClick={() => form.removeListItem('followers', i)}>
-                    <IconTrash size={18} />
+                  <ActionIcon variant="subtle" color="gray" aria-label={`Remove follower ${f.login}`} onClick={() => form.removeListItem('followers', i)}>
+                    <IconTrash size={17} />
                   </ActionIcon>
                 </Tooltip>
               </Group>
             </Group>
+            {form.errors[`followers.${i}.login`] && (
+              <Alert color="red" variant="light" mb="md">
+                {form.errors[`followers.${i}.login`]}
+              </Alert>
+            )}
 
-            <SimpleGrid cols={{ base: 1, sm: 2, lg: 4 }} spacing="md">
+            <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md" verticalSpacing="md">
+              <TextInput
+                label="Name"
+                description="Shown with the login across the app"
+                placeholder="e.g. Funded 100k"
+                maxLength={MAX_NAME}
+                {...form.getInputProps(`followers.${i}.name`)}
+              />
               <NumberInput
                 label="Lot multiplier"
                 description="Follower lots = master lots × this"
@@ -227,6 +316,22 @@ export function Followers() {
                 suffix="×"
                 {...form.getInputProps(`followers.${i}.multiplier`)}
               />
+              <Stack gap={4}>
+                <Text size="sm" fw={500}>
+                  SL / TP
+                </Text>
+                <Text size="xs" c="dimmed">
+                  {f.slTpMode === 'relative' ? 'Same distance from the follower’s own fill' : 'Same prices as the master'}
+                </Text>
+                <SegmentedControl
+                  fullWidth
+                  data={[
+                    { value: 'relative', label: 'Relative' },
+                    { value: 'absolute', label: 'Absolute' },
+                  ]}
+                  {...form.getInputProps(`followers.${i}.slTpMode`)}
+                />
+              </Stack>
               <NumberInput
                 label="Max slippage (pips)"
                 description="Skip a copy that would fill further away"
@@ -238,38 +343,21 @@ export function Followers() {
               />
               <NumberInput
                 label="Max lots per trade"
-                description="Larger copies are reduced"
+                description="Larger copies are reduced to this"
                 min={0.01}
                 step={0.1}
                 decimalScale={2}
                 placeholder="No cap"
                 {...form.getInputProps(`followers.${i}.maxLots`)}
               />
-              <div>
-                <Text size="sm" fw={500}>
-                  SL / TP
-                </Text>
-                <Text size="xs" c="dimmed" mb={6}>
-                  {f.slTpMode === 'relative' ? 'Same distance from the follower’s own fill' : 'Same prices as the master'}
-                </Text>
-                <SegmentedControl
-                  fullWidth
-                  data={[
-                    { value: 'relative', label: 'Relative' },
-                    { value: 'absolute', label: 'Absolute' },
-                  ]}
-                  {...form.getInputProps(`followers.${i}.slTpMode`)}
-                />
-              </div>
+              <TagsInput
+                label="Only copy these symbols"
+                description="Leave empty to copy every symbol"
+                placeholder="All symbols"
+                clearable
+                {...form.getInputProps(`followers.${i}.symbols`)}
+              />
             </SimpleGrid>
-            <TagsInput
-              mt="md"
-              label="Only copy these symbols"
-              description="Leave empty to copy every symbol"
-              placeholder="All symbols — type a symbol and press Enter"
-              clearable
-              {...form.getInputProps(`followers.${i}.symbols`)}
-            />
           </Card>
         ))}
       </Stack>

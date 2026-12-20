@@ -43,6 +43,8 @@ export interface FollowerSettings {
 export interface CopierSettings {
   master: number;
   followers: FollowerSettings[];
+  /** Optional display names keyed by login (omitted when empty). */
+  names?: Record<string, string>;
 }
 
 export interface Overview {
@@ -60,6 +62,8 @@ export interface AccountSummary {
   broker: string | null;
   accountType: string;
   balance: number | null;
+  /** Deposit currency, e.g. "USD". */
+  currency: string | null;
   leverage: number | null;
   error: string | null;
 }

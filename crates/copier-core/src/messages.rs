@@ -35,6 +35,8 @@ oa_messages! {
     ProtoOaAmendOrderReq => Pt::ProtoOaAmendOrderReq,
     ProtoOaAmendPositionSltpReq => Pt::ProtoOaAmendPositionSltpReq,
     ProtoOaClosePositionReq => Pt::ProtoOaClosePositionReq,
+    ProtoOaAssetListReq => Pt::ProtoOaAssetListReq,
+    ProtoOaAssetListRes => Pt::ProtoOaAssetListRes,
     ProtoOaSymbolsListReq => Pt::ProtoOaSymbolsListReq,
     ProtoOaSymbolsListRes => Pt::ProtoOaSymbolsListRes,
     ProtoOaSymbolByIdReq => Pt::ProtoOaSymbolByIdReq,

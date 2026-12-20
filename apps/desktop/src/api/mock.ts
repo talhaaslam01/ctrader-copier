@@ -31,9 +31,9 @@ const FOLLOWER_A = 5100002;
 const FOLLOWER_B = 5100003;
 
 const ACCOUNTS: AccountSummary[] = [
-  { login: MASTER, ctidTraderAccountId: 41000001, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 10391.5, leverage: 100, error: null },
-  { login: FOLLOWER_A, ctidTraderAccountId: 41000002, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 100000, leverage: 100, error: null },
-  { login: FOLLOWER_B, ctidTraderAccountId: 41000003, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 200000, leverage: 100, error: null },
+  { login: MASTER, ctidTraderAccountId: 41000001, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 10391.5, currency: 'USD', leverage: 100, error: null },
+  { login: FOLLOWER_A, ctidTraderAccountId: 41000002, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 100000, currency: 'USD', leverage: 100, error: null },
+  { login: FOLLOWER_B, ctidTraderAccountId: 41000003, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 200000, currency: 'USD', leverage: 100, error: null },
 ];
 
 const SETTINGS: CopierSettings = {
@@ -42,6 +42,7 @@ const SETTINGS: CopierSettings = {
     { login: FOLLOWER_A, enabled: true, multiplier: 1, sl_tp_mode: 'relative', max_slippage_pips: 3, max_lots: null, symbols: null },
     { login: FOLLOWER_B, enabled: true, multiplier: 2, sl_tp_mode: 'absolute', max_slippage_pips: 2, max_lots: 1.5, symbols: ['EURUSD', 'XAUUSD', 'US30'] },
   ],
+  names: { [MASTER]: 'FTMO 10k Challenge', [FOLLOWER_A]: 'Funded 100k' },
 };
 
 function pos(p: Partial<PositionView> & Pick<PositionView, 'login' | 'positionId' | 'symbol' | 'side' | 'lots'>): PositionView {
@@ -239,6 +240,7 @@ export function createMockBackend(opts: MockOptions = {}): Backend {
       await delay();
       if (next.followers.some((f) => f.login === next.master)) throw `copier.toml: follower ${next.master} is also the master`;
       if (next.followers.some((f) => !(f.multiplier > 0))) throw 'copier.toml: multiplier must be > 0';
+      if (Object.values(next.names ?? {}).some((n) => n.length > 60)) throw 'copier.toml: names must be at most 60 characters';
       settings = structuredClone(next);
     },
     async start(live, confirmLogin) {

@@ -1,9 +1,10 @@
-import { Alert, Button, Card, Group, Stack, Text, ThemeIcon, Title } from '@mantine/core';
+import { Alert, Button, Card, Group, Stack, Text, Title } from '@mantine/core';
 import { useInterval } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
-import { IconAlertTriangle, IconBolt, IconFlask, IconPlayerPlay, IconPlayerStop, IconPower } from '@tabler/icons-react';
+import { IconAlertTriangle, IconBolt, IconPlayerPlay, IconPlayerStop } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { errorMessage } from '../api/backend';
+import { accountText } from '../lib/accounts';
 import { formatDuration, statusLook } from '../lib/format';
 import { useCopier } from '../state/CopierContext';
 import { GoLiveModal } from './GoLiveModal';
@@ -24,7 +25,8 @@ export function CopierControl() {
   const ready = !!settings && !!overview?.signedIn && overview.credentials.source !== 'none';
   const followers = settings?.followers.filter((f) => f.enabled).length ?? 0;
   const look = statusLook(status);
-  const live = status.state !== 'stopped' && status.mode === 'live';
+  const running = status.state === 'running';
+  const title = running ? (status.mode === 'live' ? 'Live copying' : 'Dry run') : look.label;
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -37,45 +39,44 @@ export function CopierControl() {
     }
   };
 
+  const detail = settings
+    ? `Master ${accountText(settings, settings.master)} → ${followers} follower${followers === 1 ? '' : 's'}`
+    : 'Choose a master and followers under Copy settings.';
+
   return (
     <Card>
-      <Group justify="space-between" align="flex-start" wrap="nowrap">
-        <Group gap="md" wrap="nowrap" align="flex-start">
-          <ThemeIcon size={52} radius="md" variant="light" color={look.color}>
-            {live ? <IconBolt size={28} /> : status.state === 'running' ? <IconFlask size={28} /> : <IconPower size={28} />}
-          </ThemeIcon>
-          <Stack gap={2}>
-            <Text size="xs" c="dimmed" tt="uppercase" fw={600} lts={0.4}>
-              Copier
+      <Group justify="space-between" align="center" wrap="nowrap">
+        <Stack gap={6}>
+          <Group gap={10} wrap="nowrap">
+            <Text c={look.color === 'gray' ? 'dimmed' : look.color} lh={0}>
+              <span className={running ? 'dot dot-pulse' : 'dot'} style={{ width: 10, height: 10 }} />
             </Text>
-            <Title order={3} c={status.state === 'stopped' ? undefined : look.color} data-testid="copier-state">
-              {status.state === 'running' && status.mode === 'live' ? 'Live copying' : status.state === 'running' ? 'Dry run' : look.label}
+            <Title order={3} data-testid="copier-state">
+              {title}
             </Title>
-            <Text size="sm" c="dimmed">
-              {look.description}
-              {status.state === 'running' && status.startedAtMs && ` Running for ${formatDuration(status.startedAtMs, now)}.`}
-            </Text>
-          </Stack>
-        </Group>
+            {running && status.startedAtMs && (
+              <Text size="sm" c="dimmed" className="tabular">
+                {formatDuration(status.startedAtMs, now)}
+              </Text>
+            )}
+          </Group>
+          <Text size="sm" c="dimmed">
+            {look.description} {detail}
+          </Text>
+        </Stack>
 
         <Group gap="sm" wrap="nowrap">
           {status.state === 'stopped' ? (
             <>
-              <Button
-                leftSection={<IconPlayerPlay size={18} />}
-                onClick={() => run(() => start(false))}
-                loading={busy}
-                disabled={!ready}
-                color="violet"
-              >
-                Start dry run
-              </Button>
-              <Button variant="outline" color="red" leftSection={<IconBolt size={18} />} onClick={() => setLiveOpen(true)} disabled={!ready || busy}>
+              <Button variant="default" leftSection={<IconBolt size={16} />} onClick={() => setLiveOpen(true)} disabled={!ready || busy}>
                 Go live…
+              </Button>
+              <Button leftSection={<IconPlayerPlay size={16} />} onClick={() => run(() => start(false))} loading={busy} disabled={!ready}>
+                Start dry run
               </Button>
             </>
           ) : (
-            <Button variant="default" leftSection={<IconPlayerStop size={18} />} onClick={() => run(stop)} loading={busy || status.state === 'starting'}>
+            <Button variant="default" leftSection={<IconPlayerStop size={16} />} onClick={() => run(stop)} loading={busy || status.state === 'starting'}>
               Stop
             </Button>
           )}
@@ -83,7 +84,7 @@ export function CopierControl() {
       </Group>
 
       {status.error && status.state === 'stopped' && (
-        <Alert mt="md" color="red" variant="light" icon={<IconAlertTriangle />} title="Last run ended with an error">
+        <Alert mt="md" color="red" variant="light" icon={<IconAlertTriangle size={18} />} title="The last run ended with an error">
           {status.error}
         </Alert>
       )}
@@ -93,6 +94,7 @@ export function CopierControl() {
           opened={liveOpen}
           onClose={() => setLiveOpen(false)}
           masterLogin={settings.master}
+          masterLabel={accountText(settings, settings.master)}
           followerCount={followers}
           onConfirm={(login) => start(true, login)}
         />

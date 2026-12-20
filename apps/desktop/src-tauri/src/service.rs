@@ -108,6 +108,8 @@ pub struct AccountSummary {
     pub broker: Option<String>,
     pub account_type: String,
     pub balance: Option<f64>,
+    /// Deposit currency, e.g. "USD".
+    pub currency: Option<String>,
     pub leverage: Option<u32>,
     pub error: Option<String>,
 }
@@ -286,11 +288,13 @@ impl CopierService {
                     broker: a.broker.clone(),
                     account_type: "HEDGED".into(),
                     balance: None,
+                    currency: None,
                     leverage: None,
                     error: None,
                 };
                 match trader {
                     Ok(t) => {
+                        summary.currency = client.asset_name(a.ctid_trader_account_id, t.deposit_asset_id).await.ok().flatten();
                         summary.balance = Some(api::money(t.balance, t.money_digits));
                         summary.leverage = t.leverage_in_cents.map(|l| l / 100);
                         summary.account_type = account_type(t.account_type).into();
@@ -503,7 +507,7 @@ mod tests {
     }
 
     fn settings() -> CopierSettings {
-        CopierSettings { master: 5_100_001, followers: vec![FollowerSettings::new(5_100_002)] }
+        CopierSettings { master: 5_100_001, followers: vec![FollowerSettings::new(5_100_002)], names: Default::default() }
     }
 
     #[test]
@@ -578,7 +582,7 @@ mod tests {
         assert_eq!(svc.settings().unwrap(), None);
         svc.save_settings(settings()).unwrap();
         assert_eq!(svc.settings().unwrap(), Some(settings()));
-        let bad = CopierSettings { master: 1, followers: vec![FollowerSettings::new(1)] };
+        let bad = CopierSettings { master: 1, followers: vec![FollowerSettings::new(1)], names: Default::default() };
         assert!(svc.save_settings(bad).is_err());
     }
 

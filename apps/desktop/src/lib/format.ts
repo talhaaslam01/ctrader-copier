@@ -13,9 +13,9 @@ export interface DescribedEvent {
 }
 
 const NOTICE: Record<NoticeKind, { kind: ActivityKind; label: string; color: string }> = {
-  skipped: { kind: 'skipped', label: 'SKIPPED', color: 'orange' },
-  adjusted: { kind: 'adjusted', label: 'ADJUSTED', color: 'yellow' },
-  info: { kind: 'info', label: 'INFO', color: 'gray' },
+  skipped: { kind: 'skipped', label: 'Skipped', color: 'amber' },
+  adjusted: { kind: 'adjusted', label: 'Adjusted', color: 'gray' },
+  info: { kind: 'info', label: 'Info', color: 'gray' },
 };
 
 export function describeEvent(e: ActivityEntry): DescribedEvent {
@@ -23,31 +23,31 @@ export function describeEvent(e: ActivityEntry): DescribedEvent {
     case 'started':
       return {
         kind: 'start',
-        label: 'STARTED',
-        color: 'blue',
+        label: 'Started',
+        color: 'gray',
         account: null,
-        text: `${e.mode === 'live' ? 'Live copying' : 'Dry run'} started · master ${e.masterLogin} → ${e.followers.join(', ')} · ${e.masterPositions} open master position(s), ${e.linkedPositions} existing copies`,
+        text: `${e.mode === 'live' ? 'Live copying' : 'Dry run'} started · ${e.masterPositions} open master position(s), ${e.linkedPositions} existing copies`,
       };
     case 'masterChange':
-      return { kind: 'master', label: 'MASTER', color: 'cyan', account: null, text: capitalize(e.description) };
+      return { kind: 'master', label: 'Master', color: 'brand', account: null, text: capitalize(e.description) };
     case 'action':
       return e.mode === 'live'
-        ? { kind: 'sent', label: 'SENT', color: 'teal', account: e.login, text: e.description }
-        : { kind: 'dryRun', label: 'DRY RUN', color: 'violet', account: e.login, text: `Would ${lowerFirstWord(e.description)}` };
+        ? { kind: 'sent', label: 'Sent', color: 'green', account: e.login, text: e.description }
+        : { kind: 'dryRun', label: 'Dry run', color: 'amber', account: e.login, text: `Would ${lowerFirstWord(e.description)}` };
     case 'actionFailed':
-      return { kind: 'failed', label: 'FAILED', color: 'red', account: e.login, text: `${e.description} — ${e.error}` };
+      return { kind: 'failed', label: 'Failed', color: 'red', account: e.login, text: `${e.description} — ${e.error}` };
     case 'notice':
       return { ...NOTICE[e.kind], account: e.login, text: e.message };
     case 'followerFilled':
       return {
         kind: 'filled',
-        label: 'FILLED',
+        label: 'Filled',
         color: 'green',
         account: e.login,
         text: `Position #${e.positionId} filled (copy of master #${e.masterPositionId})${e.latencyMs != null ? ` · ${e.latencyMs} ms after master` : ''}`,
       };
     case 'warning':
-      return { kind: 'warning', label: 'WARNING', color: 'red', account: null, text: e.message };
+      return { kind: 'warning', label: 'Warning', color: 'red', account: null, text: e.message };
   }
 }
 
@@ -65,9 +65,15 @@ export function formatTime(ms: number): string {
   return new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 }
 
-export function formatMoney(v: number | null | undefined): string {
+export function formatMoney(v: number | null | undefined, currency?: string | null): string {
   if (v == null) return '—';
-  return v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const n = v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return currency ? `${n} ${currency}` : n;
+}
+
+/** "HEDGED" → "Hedged" */
+export function titleCase(s: string): string {
+  return s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 export function formatLots(v: number): string {
@@ -97,10 +103,10 @@ export interface StatusLook {
 
 export function statusLook(status: CopierStatus): StatusLook {
   if (status.state === 'stopped') return { label: 'Stopped', color: 'gray', description: 'Not copying.' };
-  if (status.state === 'starting') return { label: 'Starting…', color: 'blue', description: 'Connecting to cTrader…' };
+  if (status.state === 'starting') return { label: 'Starting…', color: 'brand', description: 'Connecting to cTrader…' };
   return status.mode === 'live'
-    ? { label: 'Live', color: 'teal', description: 'Copying trades to the follower accounts.' }
-    : { label: 'Dry run', color: 'violet', description: 'Watching the master and simulating. Nothing is sent to followers.' };
+    ? { label: 'Live', color: 'green', description: 'Copying trades to the follower accounts.' }
+    : { label: 'Dry run', color: 'amber', description: 'Watching the master and simulating. Nothing is sent to followers.' };
 }
 
 /** Average copy latency from `followerFilled` events, or null. */

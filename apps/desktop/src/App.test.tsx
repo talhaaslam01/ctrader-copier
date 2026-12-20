@@ -59,6 +59,20 @@ describe('App (mock backend)', () => {
     });
   });
 
+  it('saves a renamed account and shows the name on the dashboard', async () => {
+    const backend = createMockBackend({ autoplay: false });
+    render(<App backend={backend} />);
+    await userEvent.click(await screen.findByText('Copy settings'));
+    const card = await screen.findByTestId(`follower-${MOCK_LOGINS.followerB}`);
+    await userEvent.type(within(card).getByLabelText('Name'), 'Swing 200k');
+    await userEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(async () => expect((await backend.settings())?.names?.[String(MOCK_LOGINS.followerB)]).toBe('Swing 200k'));
+    // Existing names are kept.
+    expect((await backend.settings())?.names?.[String(MOCK_LOGINS.master)]).toBe('FTMO 10k Challenge');
+    await userEvent.click(screen.getByText('Dashboard'));
+    expect(await screen.findByText('Swing 200k')).toBeInTheDocument();
+  });
+
   it('blocks saving an invalid multiplier', async () => {
     const backend = createMockBackend({ autoplay: false });
     render(<App backend={backend} />);
