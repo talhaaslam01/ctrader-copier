@@ -25,7 +25,7 @@ jobs:
       released: ${{ steps.v.outputs.released }}
       notes: ${{ steps.v.outputs.notes }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: v
         env:
           GH_TOKEN: ${{ github.token }}
@@ -50,11 +50,15 @@ jobs:
     if: needs.version.outputs.released == 'false'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: ilammy/setup-nasm@v1
-      - uses: actions/setup-node@v4
+      - name: Install NASM (aws-lc-rs on Windows)
+        shell: pwsh
+        run: |
+          choco install nasm --no-progress -y
+          Add-Content $env:GITHUB_PATH "C:\Program Files\NASM"
+      - uses: actions/setup-node@v7
         with:
           node-version-file: apps/desktop/.node-version
           cache: npm
@@ -67,7 +71,7 @@ jobs:
       - name: Package portable zip
         shell: pwsh
         run: ./scripts/package-portable.ps1 -Version ${{ needs.version.outputs.version }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: dist-portable/*.zip*
@@ -79,14 +83,14 @@ jobs:
     if: needs.version.outputs.released == 'false'
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Tauri system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: apps/desktop/.node-version
           cache: npm
@@ -98,7 +102,7 @@ jobs:
           npx tauri build
       - name: Package portable tarball
         run: scripts/package-portable-linux.sh ${{ needs.version.outputs.version }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: dist-portable/*.tar.gz*
@@ -109,8 +113,8 @@ jobs:
     needs: [version, windows, linux]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
