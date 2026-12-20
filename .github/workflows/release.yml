@@ -1,6 +1,6 @@
 # When code lands on main: if the version in Cargo.toml has no release yet,
-# build the Windows installer and publish GitHub Release v<version> with the
-# matching CHANGELOG section as notes.
+# build the portable Windows app and publish GitHub Release v<version> (zip +
+# SHA-256) with the matching CHANGELOG section as notes.
 name: Release
 
 on:
@@ -64,16 +64,26 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
-      - uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: apps/desktop
-          tagName: v${{ needs.version.outputs.version }}
-          releaseName: cTrader Copier v${{ needs.version.outputs.version }}
-          releaseBody: |
-            ${{ needs.version.outputs.notes }}
+      - name: Build app (portable, no installer)
+        working-directory: apps/desktop
+        run: npx tauri build
 
-            The copier starts in dry run; live copying needs "Go live" and the master login.
-          releaseDraft: false
-          prerelease: false
+      - name: Package portable zip
+        shell: pwsh
+        run: ./scripts/package-portable.ps1 -Version ${{ needs.version.outputs.version }}
+
+      - name: Publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          NOTES: ${{ needs.version.outputs.notes }}
+        run: |
+          {
+            printf '%s\n\n' "$NOTES"
+            echo "**Download:** \`cTrader-Copier-$VERSION-portable-windows-x64.zip\`. Extract it and run \`cTrader Copier.exe\` (see README.txt inside)."
+            echo
+            echo "The copier starts in dry run; live copying needs \"Go live\" and the master login."
+          } > notes.md
+          gh release create "v$VERSION" dist-portable/*.zip dist-portable/*.sha256 \
+            --title "cTrader Copier v$VERSION" --notes-file notes.md --target "$GITHUB_SHA"

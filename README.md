@@ -78,7 +78,7 @@ Requirements: Rust, Node (via fnm, version in `apps/desktop/.node-version`), and
 cd apps/desktop
 npm install
 npm run tauri dev          # run the app with hot reload
-npm run tauri build        # release build + installer for the current OS
+npm run tauri build        # release build (portable exe in target/release; installers are off)
 npm run dev                # UI only, in a browser, with sample data (nothing connects to cTrader)
 ```
 
@@ -89,9 +89,10 @@ The app keeps its credentials, token and `copier.toml` in the same data director
 ## Versions and releases
 
 - The version lives in the workspace `Cargo.toml` (the app, CLI and `package.json` follow it). Changes are recorded in [CHANGELOG.md](CHANGELOG.md).
-- To release: `scripts/bump-version.sh 0.2.0`, move the notes under the new heading in `CHANGELOG.md`, commit, and merge to `main`. GitHub Actions builds the Windows installer and publishes release `v0.2.0` with those notes. Each version is released only once.
+- To release: `scripts/bump-version.sh 0.2.0`, move the notes under the new heading in `CHANGELOG.md`, commit, and merge to `main`. GitHub Actions builds the portable Windows app and publishes release `v0.2.0` (zip + SHA-256) with those notes. Each version is released only once.
+- The Windows build is portable: extract the zip and run `cTrader Copier.exe`. Settings live in `%APPDATA%\ctrader-copier\data`, or in a `data` folder next to the exe if you create one (portable mode).
 - The app checks GitHub for a newer release once a day (and from Settings → About & updates) and offers the download.
-- CI runs on every push: clippy, all tests, the browser tests and a Windows installer build.
+- CI runs on every push: clippy, all tests, the browser tests and a portable Windows build.
 
 ## Tests
 

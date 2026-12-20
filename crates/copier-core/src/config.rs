@@ -64,6 +64,9 @@ pub const ENV_CLIENT_SECRET: &str = "CTRADER_CLIENT_SECRET";
 pub const ENV_REDIRECT_URI: &str = "CTRADER_REDIRECT_URI";
 /// Overrides the data directory (tokens, logs, database).
 pub const ENV_DATA_DIR: &str = "CTRADER_COPIER_DATA_DIR";
+/// A folder with this name next to the executable switches to portable mode:
+/// all data is stored there instead of the per-user app data directory.
+pub const PORTABLE_DIR: &str = "data";
 /// Credentials saved by the desktop app, in the data directory.
 pub const CREDENTIALS_FILE: &str = "credentials.json";
 
@@ -151,20 +154,43 @@ pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// Directory for tokens, logs and the local database.
 ///
-/// Windows: `%APPDATA%\ctrader-copier\data`, Linux: `~/.local/share/ctrader-copier`.
+/// In order: `CTRADER_COPIER_DATA_DIR`; a `data` folder next to the
+/// executable (portable mode); otherwise the per-user app data directory
+/// (Windows: `%APPDATA%\ctrader-copier\data`, Linux: `~/.local/share/ctrader-copier`).
 pub fn data_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os(ENV_DATA_DIR) {
         return Ok(PathBuf::from(dir));
+    }
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| portable_dir_beside(&exe)) {
+        return Ok(dir);
     }
     directories::ProjectDirs::from("", "", "ctrader-copier")
         .map(|d| d.data_dir().to_path_buf())
         .ok_or_else(|| Error::Config("could not determine a home directory".into()))
 }
 
+/// The portable data folder next to `exe`, if it exists.
+pub fn portable_dir_beside(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?.join(PORTABLE_DIR);
+    dir.is_dir().then_some(dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn portable_mode_uses_a_data_folder_next_to_the_exe() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("cTrader Copier.exe");
+        assert_eq!(portable_dir_beside(&exe), None, "no data folder: normal mode");
+        std::fs::write(dir.path().join(PORTABLE_DIR), "").unwrap();
+        assert_eq!(portable_dir_beside(&exe), None, "a file named data is not a folder");
+        std::fs::remove_file(dir.path().join(PORTABLE_DIR)).unwrap();
+        std::fs::create_dir(dir.path().join(PORTABLE_DIR)).unwrap();
+        assert_eq!(portable_dir_beside(&exe), Some(dir.path().join(PORTABLE_DIR)));
+    }
 
     fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();

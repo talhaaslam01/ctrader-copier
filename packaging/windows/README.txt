@@ -1,0 +1,24 @@
+cTrader Copier (portable)
+=========================
+
+Run "cTrader Copier.exe". Nothing is installed.
+
+First start
+- If Windows shows "Windows protected your PC", click "More info" -> "Run anyway".
+  To avoid it, right-click the downloaded zip -> Properties -> tick "Unblock" ->
+  OK before extracting. The app is not code-signed.
+- Requires Microsoft Edge WebView2 (built into Windows 11; Windows 10 normally
+  has it). If the app doesn't open, install the WebView2 Runtime from Microsoft.
+
+Where your settings are stored
+- By default in %APPDATA%\ctrader-copier\data, so they stay when you replace
+  this folder with a newer version.
+- Portable mode: create a folder named "data" next to "cTrader Copier.exe" and
+  everything (sign-in, settings, activity log) is stored there instead.
+
+Safety
+- The copier always starts in dry run (nothing is sent to follower accounts).
+  Live copying needs "Go live" and typing the master login.
+
+Updates
+- The app checks GitHub for a new version once a day (Settings -> About & updates).

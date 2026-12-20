@@ -1,4 +1,4 @@
-# Tests on every push and pull request, plus a Windows installer build
+# Tests on every push and pull request, plus a portable Windows build
 # (no publishing). Nothing here talks to cTrader.
 name: CI
 
@@ -77,15 +77,19 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
-      - name: Build installer
+      - name: Build app (portable, no installer)
         working-directory: apps/desktop
         run: npx tauri build
 
-      - name: Upload installers
+      - name: Package portable zip
+        shell: pwsh
+        run: ./scripts/package-portable.ps1 -Version ci-${{ github.run_number }}
+
+      - name: Upload portable build
         uses: actions/upload-artifact@v4
         with:
-          name: windows-installers
+          name: windows-portable
           path: |
-            target/release/bundle/msi/*.msi
-            target/release/bundle/nsis/*.exe
+            dist-portable/*.zip
+            dist-portable/*.sha256
           if-no-files-found: error
