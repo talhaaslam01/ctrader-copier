@@ -39,6 +39,7 @@ interface FollowerForm {
   multiplier: number | string;
   slTpMode: SlTpMode;
   maxSlippage: number | string;
+  missedMax: number | string;
   maxLots: number | string;
   symbols: string[];
 }
@@ -67,6 +68,7 @@ export function toFormValues(settings: CopierSettings | null): FormValues {
       multiplier: f.multiplier,
       slTpMode: f.sl_tp_mode,
       maxSlippage: f.max_slippage_pips ?? '',
+      missedMax: f.missed_trade_max_pips ?? '',
       maxLots: f.max_lots ?? '',
       symbols: f.symbols ?? [],
     })),
@@ -90,6 +92,7 @@ export function toSettings(values: FormValues): CopierSettings {
       multiplier: Number(f.multiplier),
       sl_tp_mode: f.slTpMode,
       max_slippage_pips: blank(f.maxSlippage) ? null : Number(f.maxSlippage),
+      missed_trade_max_pips: blank(f.missedMax) ? null : Number(f.missedMax),
       max_lots: blank(f.maxLots) ? null : Number(f.maxLots),
       symbols: f.symbols.length ? f.symbols.map((s) => s.trim().toUpperCase()).filter(Boolean) : null,
     })),
@@ -98,7 +101,7 @@ export function toSettings(values: FormValues): CopierSettings {
 }
 
 function newFollower(login: number, name: string): FollowerForm {
-  return { login, name, enabled: true, multiplier: 1, slTpMode: 'relative', maxSlippage: 3, maxLots: '', symbols: [] };
+  return { login, name, enabled: true, multiplier: 1, slTpMode: 'relative', maxSlippage: 3, missedMax: 3, maxLots: '', symbols: [] };
 }
 
 function AccountHeader({ login, name, account }: { login: number; name: string; account?: AccountSummary }) {
@@ -131,6 +134,7 @@ export function Followers() {
         name: nameRule,
         multiplier: (v) => (!blank(v) && Number(v) > 0 ? null : 'Must be greater than 0'),
         maxSlippage: (v) => (blank(v) || Number(v) >= 0 ? null : 'Cannot be negative'),
+        missedMax: (v) => (blank(v) || Number(v) >= 0 ? null : 'Cannot be negative'),
         maxLots: (v) => (blank(v) || Number(v) > 0 ? null : 'Must be greater than 0'),
         login: (v, values) => (String(v) === values.master ? 'The master cannot also be a follower' : null),
       },
@@ -340,6 +344,15 @@ export function Followers() {
                 decimalScale={1}
                 placeholder="No limit"
                 {...form.getInputProps(`followers.${i}.maxSlippage`)}
+              />
+              <NumberInput
+                label="Missed trades within (pips)"
+                description="Copy a trade made while offline only this close"
+                min={0}
+                step={0.5}
+                decimalScale={1}
+                placeholder="Always copy"
+                {...form.getInputProps(`followers.${i}.missedMax`)}
               />
               <NumberInput
                 label="Max lots per trade"

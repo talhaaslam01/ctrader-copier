@@ -19,6 +19,8 @@ describe('describeEvent', () => {
     expect(describeEvent(at({ type: 'actionFailed', login: 7, description: 'OPEN', error: 'NOT_ENOUGH_MONEY' })).text).toContain('NOT_ENOUGH_MONEY');
     expect(describeEvent(at({ type: 'followerFilled', login: 7, masterPositionId: 1, positionId: 2, latencyMs: 150 })).text).toContain('150 ms');
     expect(describeEvent(at({ type: 'warning', message: 'connection lost' })).kind).toBe('warning');
+    expect(describeEvent(at({ type: 'reconnecting', attempt: 2, delaySecs: 5, reason: 'server closed' })).text).toContain('Attempt 2 in 5s');
+    expect(describeEvent(at({ type: 'reconnected', attempts: 3 })).label).toBe('Reconnected');
     expect(describeEvent(at({ type: 'started', mode: 'dryRun', masterLogin: 1, followers: [2, 3], masterPositions: 0, linkedPositions: 0 })).text).toContain(
       'Dry run started',
     );

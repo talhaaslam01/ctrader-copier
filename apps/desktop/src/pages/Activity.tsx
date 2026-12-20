@@ -12,7 +12,7 @@ const FILTERS: { value: string; label: string; kinds: ActivityKind[] }[] = [
   { value: 'orders', label: 'Follower orders', kinds: ['dryRun', 'sent', 'filled'] },
   { value: 'notices', label: 'Skipped & adjusted', kinds: ['skipped', 'adjusted', 'info'] },
   { value: 'problems', label: 'Errors & warnings', kinds: ['failed', 'warning'] },
-  { value: 'system', label: 'System', kinds: ['start'] },
+  { value: 'system', label: 'System & connection', kinds: ['start', 'connection'] },
 ];
 
 export function Activity() {

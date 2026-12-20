@@ -49,13 +49,18 @@ fn eurusd() -> proto::ProtoOaSymbol {
 
 /// Answers read-only requests, records trading requests, and lets the test push events.
 fn spawn_mock(reconcile: HashMap<i64, Vec<proto::ProtoOaPosition>>, reject_orders: bool) -> (Client, EventReceiver, Mock) {
+    let state = std::sync::Arc::new(std::sync::Mutex::new(MockState { positions: reconcile, ..Default::default() }));
+    spawn_mock_with_state(state, reject_orders)
+}
+
+/// Same, but sharing account state with other mock connections (reconnect tests).
+fn spawn_mock_with_state(state: std::sync::Arc<std::sync::Mutex<MockState>>, reject_orders: bool) -> (Client, EventReceiver, Mock) {
     let (client_io, server_io) = tokio::io::duplex(1 << 20);
     let config = ClientConfig { heartbeat_interval: Duration::from_secs(3600), ..Default::default() };
     let (client, events) = Client::from_stream(client_io, config);
     let mut server = Framed::new(server_io, OpenApiCodec::default());
     let (push_tx, mut push_rx) = mpsc::unbounded_channel::<ProtoMessage>();
     let (trading_tx, trading_rx) = mpsc::unbounded_channel();
-    let state = std::sync::Arc::new(std::sync::Mutex::new(MockState { positions: reconcile, ..Default::default() }));
     let shared = state.clone();
 
     tokio::spawn(async move {
@@ -595,4 +600,96 @@ async fn resync_cancels_copies_of_master_orders_that_vanished_offline() {
     let cancel: proto::ProtoOaCancelOrderReq = decode(&next_trading(&mut mock).await).unwrap();
     assert_eq!(cancel.order_id, 555);
     assert!(mock.trading.try_recv().is_err());
+}
+
+type Shared<T> = std::sync::Arc<std::sync::Mutex<T>>;
+
+/// Hands out a fresh mock connection (same account state) on every connect.
+struct TestConnector {
+    state: Shared<MockState>,
+    mocks: Shared<Vec<Mock>>,
+    refresh_calls: Shared<Vec<bool>>,
+    refuse_refresh: bool,
+}
+
+impl runner::Connector for TestConnector {
+    fn connect(&mut self, refresh_token: bool) -> runner::ConnectFuture<'_> {
+        Box::pin(async move {
+            self.refresh_calls.lock().unwrap().push(refresh_token);
+            if refresh_token && self.refuse_refresh {
+                return Err(copier_core::Error::Auth("refresh refused; sign in again".into()));
+            }
+            let (client, events, mock) = spawn_mock_with_state(self.state.clone(), false);
+            self.mocks.lock().unwrap().push(mock);
+            Ok((HashMap::from([(MASTER, client.clone()), (FOLLOWER, client)]), events))
+        })
+    }
+}
+
+async fn next_engine_event(out: &mut mpsc::UnboundedReceiver<EngineEvent>, pred: impl Fn(&EngineEvent) -> bool) -> EngineEvent {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = out.recv().await.expect("engine output closed");
+            if pred(&ev) {
+                return ev;
+            }
+        }
+    })
+    .await
+    .expect("expected engine event")
+}
+
+#[tokio::test]
+async fn supervisor_reconnects_resyncs_and_keeps_copying() {
+    let state: Shared<MockState> = Default::default();
+    let (client, events, first) = spawn_mock_with_state(state.clone(), false);
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let engine = Engine::start(setup(Mode::DryRun, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    let mocks: Shared<Vec<Mock>> = Default::default();
+    let refresh_calls: Shared<Vec<bool>> = Default::default();
+    let connector = TestConnector { state: state.clone(), mocks: mocks.clone(), refresh_calls: refresh_calls.clone(), refuse_refresh: false };
+    let handle = runner::spawn_supervised(engine, events, connector, None);
+
+    // While the connection is down the master opens #300 near the current price.
+    state.lock().unwrap().positions.insert(MASTER, vec![position(300, LOT, 1.1, None, None, None)]);
+    state.lock().unwrap().price = Some(1.10010);
+    drop(first); // connection lost
+
+    assert!(matches!(next_engine_event(&mut out, |e| matches!(e, EngineEvent::Reconnecting { .. })).await, EngineEvent::Reconnecting { attempt: 1, delay_secs: 1, .. }));
+    // Re-sync copies the missed trade (dry run) before reporting success.
+    let open = next_engine_event(&mut out, |e| matches!(e, EngineEvent::Action { .. })).await;
+    assert!(matches!(&open, EngineEvent::Action { description, .. } if description.contains("copy of master #300")), "{open:?}");
+    next_engine_event(&mut out, |e| matches!(e, EngineEvent::Reconnected { attempts: 1 })).await;
+    assert_eq!(*refresh_calls.lock().unwrap(), vec![false]);
+
+    // Events on the new connection are processed.
+    let push = mocks.lock().unwrap()[0].push.clone();
+    push.send(exec_event(MASTER, Exec::OrderFilled, position(400, LOT, 1.2, None, None, None), None, Some((1.2, 1)))).unwrap();
+    let act = next_engine_event(&mut out, |e| matches!(e, EngineEvent::Action { description, .. } if description.contains("#400"))).await;
+    assert!(matches!(act, EngineEvent::Action { mode: Mode::DryRun, .. }));
+
+    handle.stop();
+    tokio::time::timeout(Duration::from_secs(2), handle.join()).await.unwrap().unwrap();
+    assert!(mocks.lock().unwrap().iter_mut().all(|m| m.trading.try_recv().is_err()), "dry-run sends nothing");
+}
+
+#[tokio::test]
+async fn supervisor_refreshes_the_token_and_stops_if_that_is_refused() {
+    let state: Shared<MockState> = Default::default();
+    let (client, events, first) = spawn_mock_with_state(state.clone(), false);
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let engine = Engine::start(setup(Mode::DryRun, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    let refresh_calls: Shared<Vec<bool>> = Default::default();
+    let connector = TestConnector { state, mocks: Default::default(), refresh_calls: refresh_calls.clone(), refuse_refresh: true };
+    let handle = runner::spawn_supervised(engine, events, connector, None);
+
+    // cTrader invalidates the token for the master account.
+    first
+        .push
+        .send(envelope(&proto::ProtoOaAccountsTokenInvalidatedEvent { ctid_trader_account_ids: vec![MASTER], reason: Some("token refreshed elsewhere".into()), ..Default::default() }, None))
+        .unwrap();
+    next_engine_event(&mut out, |e| matches!(e, EngineEvent::Reconnecting { .. })).await;
+    let result = tokio::time::timeout(Duration::from_secs(10), handle.join()).await.unwrap();
+    assert!(matches!(result, Err(copier_core::Error::Auth(_))), "{result:?}");
+    assert_eq!(*refresh_calls.lock().unwrap(), vec![true], "tried exactly one token refresh");
 }

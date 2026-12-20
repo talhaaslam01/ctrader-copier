@@ -1,7 +1,7 @@
 import type { ActivityEntry, CopierStatus, NoticeKind } from '../api/types';
 
 /** Activity categories used for badges and filters. */
-export type ActivityKind = 'start' | 'master' | 'dryRun' | 'sent' | 'filled' | 'skipped' | 'adjusted' | 'info' | 'failed' | 'warning';
+export type ActivityKind = 'start' | 'master' | 'dryRun' | 'sent' | 'filled' | 'skipped' | 'adjusted' | 'info' | 'failed' | 'warning' | 'connection';
 
 export interface DescribedEvent {
   kind: ActivityKind;
@@ -48,6 +48,16 @@ export function describeEvent(e: ActivityEntry): DescribedEvent {
       };
     case 'warning':
       return { kind: 'warning', label: 'Warning', color: 'red', account: null, text: e.message };
+    case 'reconnecting':
+      return {
+        kind: 'connection',
+        label: 'Reconnecting',
+        color: 'amber',
+        account: null,
+        text: `Connection lost (${e.reason}). Attempt ${e.attempt} in ${e.delaySecs}s.`,
+      };
+    case 'reconnected':
+      return { kind: 'connection', label: 'Reconnected', color: 'green', account: null, text: `Reconnected after ${e.attempts} attempt(s) and re-synced with the accounts.` };
   }
 }
 

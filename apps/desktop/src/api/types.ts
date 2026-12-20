@@ -36,6 +36,8 @@ export interface FollowerSettings {
   multiplier: number;
   sl_tp_mode: SlTpMode;
   max_slippage_pips: number | null;
+  /** Copy a trade the master opened while the copier was offline only within this many pips. */
+  missed_trade_max_pips: number | null;
   max_lots: number | null;
   symbols: string[] | null;
 }
@@ -85,7 +87,9 @@ export type EngineEvent =
   | { type: 'actionFailed'; login: number; description: string; error: string }
   | { type: 'notice'; login: number; kind: NoticeKind; message: string }
   | { type: 'followerFilled'; login: number; masterPositionId: number; positionId: number; latencyMs: number | null }
-  | { type: 'warning'; message: string };
+  | { type: 'warning'; message: string }
+  | { type: 'reconnecting'; attempt: number; delaySecs: number; reason: string }
+  | { type: 'reconnected'; attempts: number };
 
 export type ActivityEntry = EngineEvent & { id: number; timeMs: number };
 

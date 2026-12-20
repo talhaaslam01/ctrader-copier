@@ -42,8 +42,8 @@ const ACCOUNTS: AccountSummary[] = [
 const SETTINGS: CopierSettings = {
   master: MASTER,
   followers: [
-    { login: FOLLOWER_A, enabled: true, multiplier: 1, sl_tp_mode: 'relative', max_slippage_pips: 3, max_lots: null, symbols: null },
-    { login: FOLLOWER_B, enabled: true, multiplier: 2, sl_tp_mode: 'absolute', max_slippage_pips: 2, max_lots: 1.5, symbols: ['EURUSD', 'XAUUSD', 'US30'] },
+    { login: FOLLOWER_A, enabled: true, multiplier: 1, sl_tp_mode: 'relative', max_slippage_pips: 3, missed_trade_max_pips: 3, max_lots: null, symbols: null },
+    { login: FOLLOWER_B, enabled: true, multiplier: 2, sl_tp_mode: 'absolute', max_slippage_pips: 2, missed_trade_max_pips: 5, max_lots: 1.5, symbols: ['EURUSD', 'XAUUSD', 'US30'] },
   ],
   names: { [MASTER]: 'FTMO 10k Challenge', [FOLLOWER_A]: 'Funded 100k' },
 };

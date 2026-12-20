@@ -17,6 +17,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 /// How many activity entries are kept for the UI.
 pub const ACTIVITY_LIMIT: usize = 2000;
+/// Activity log on disk (one JSON object per line) in the data directory.
+pub const ACTIVITY_FILE: &str = "activity.jsonl";
+/// When the log file grows past this, it is trimmed to the last `ACTIVITY_LIMIT` entries on startup.
+const ACTIVITY_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// How long a sign-in waits for the browser before giving up.
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -27,7 +31,7 @@ pub trait Sink: Send + Sync + 'static {
     fn status(&self, status: &CopierStatus);
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityEntry {
     pub id: u64,
@@ -163,10 +167,12 @@ pub fn requested_mode(settings: &CopierSettings, live: bool, confirm_login: Opti
 
 impl CopierService {
     pub fn new(data_dir: PathBuf, sink: Arc<dyn Sink>) -> Self {
+        let activity = load_activity(&data_dir);
+        let next_id = activity.back().map_or(1, |e| e.id + 1);
         let state = State {
             status: CopierStatus::stopped(None),
-            activity: VecDeque::new(),
-            next_id: 1,
+            activity,
+            next_id,
             snapshot: EngineSnapshot::default(),
             stop: None,
             sign_in: None,
@@ -376,6 +382,7 @@ impl CopierService {
             }
             entry
         };
+        append_activity(&self.data_dir, &entry);
         self.sink.activity(&entry);
     }
 
@@ -436,12 +443,13 @@ impl CopierService {
             clients,
         };
         let engine = Engine::start(setup, out_tx).await.map_err(err)?;
-        self.run_engine(engine, events);
+        let connector = session::SessionConnector { data_dir: self.data_dir.clone(), creds, accounts: resolved.all() };
+        self.run_engine(engine, events, connector);
         Ok(())
     }
 
-    /// Runs a started engine in the background and keeps the UI updated.
-    pub fn run_engine(&self, engine: Engine, events: mpsc::UnboundedReceiver<copier_core::ServerEvent>) {
+    /// Runs a started engine in the background (reconnecting as needed) and keeps the UI updated.
+    pub fn run_engine(&self, engine: Engine, events: mpsc::UnboundedReceiver<copier_core::ServerEvent>, connector: impl runner::Connector) {
         let (snap_tx, mut snap_rx) = watch::channel(engine.snapshot());
         let svc = self.clone();
         tokio::spawn(async move {
@@ -459,7 +467,7 @@ impl CopierService {
             svc.sink.snapshot(&empty);
         });
 
-        let handle = runner::spawn(engine, events, Some(snap_tx));
+        let handle = runner::spawn_supervised(engine, events, connector, Some(snap_tx));
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         self.state.lock().unwrap().stop = Some(stop_tx);
         let svc = self.clone();
@@ -485,6 +493,31 @@ impl CopierService {
             let _ = tx.send(());
         }
         self.status()
+    }
+}
+
+/// Loads the last `ACTIVITY_LIMIT` entries from the log file (skipping
+/// unreadable lines) and trims the file if it has grown too large.
+fn load_activity(data_dir: &Path) -> VecDeque<ActivityEntry> {
+    let path = data_dir.join(ACTIVITY_FILE);
+    let Ok(text) = std::fs::read_to_string(&path) else { return VecDeque::new() };
+    let mut entries: VecDeque<ActivityEntry> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    while entries.len() > ACTIVITY_LIMIT {
+        entries.pop_front();
+    }
+    if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > ACTIVITY_FILE_MAX_BYTES {
+        let trimmed: String = entries.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect();
+        let _ = std::fs::write(&path, trimmed);
+    }
+    entries
+}
+
+fn append_activity(data_dir: &Path, entry: &ActivityEntry) {
+    use std::io::Write;
+    let Ok(line) = serde_json::to_string(entry) else { return };
+    let _ = std::fs::create_dir_all(data_dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(data_dir.join(ACTIVITY_FILE)) {
+        let _ = writeln!(f, "{line}");
     }
 }
 
@@ -617,6 +650,27 @@ mod tests {
         let json = serde_json::to_value(&all[0]).unwrap();
         assert_eq!(json["type"], "warning");
         assert!(json["timeMs"].as_i64().unwrap() > 0);
+    }
+
+    #[test]
+    fn activity_is_saved_and_reloaded_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = Arc::new(Recorder::default());
+        let svc = CopierService::new(dir.path().to_path_buf(), rec.clone());
+        svc.push_activity(EngineEvent::Warning { message: "first".into() });
+        svc.push_activity(EngineEvent::Notice { login: 7, kind: copier_core::engine::planner::NoticeKind::Skipped, message: "second".into() });
+        svc.push_activity(EngineEvent::Reconnecting { attempt: 1, delay_secs: 1, reason: "lost".into() });
+        let before = svc.activity();
+        drop(svc);
+
+        // A garbage line must not break loading.
+        use std::io::Write;
+        writeln!(std::fs::OpenOptions::new().append(true).open(dir.path().join(ACTIVITY_FILE)).unwrap(), "not json").unwrap();
+
+        let svc = CopierService::new(dir.path().to_path_buf(), rec);
+        assert_eq!(svc.activity(), before);
+        svc.push_activity(EngineEvent::Warning { message: "after restart".into() });
+        assert_eq!(svc.activity().last().unwrap().id, before.last().unwrap().id + 1, "ids continue");
     }
 
     #[test]

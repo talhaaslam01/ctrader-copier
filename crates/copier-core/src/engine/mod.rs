@@ -61,7 +61,7 @@ pub struct EngineSetup {
 }
 
 /// What the engine reports to the CLI/GUI.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum EngineEvent {
     Started { mode: Mode, master_login: i64, followers: Vec<i64>, master_positions: usize, linked_positions: usize },
@@ -71,6 +71,10 @@ pub enum EngineEvent {
     ActionFailed { login: i64, description: String, error: String },
     Notice { login: i64, kind: NoticeKind, message: String },
     FollowerFilled { login: i64, master_position_id: i64, position_id: i64, latency_ms: Option<i64> },
+    /// The connection dropped; retrying after `delay_secs`.
+    Reconnecting { attempt: u32, delay_secs: u64, reason: String },
+    /// Reconnected and re-synced.
+    Reconnected { attempts: u32 },
     Warning { message: String },
 }
 
@@ -606,6 +610,11 @@ impl Engine {
 
     fn emit_action(&self, mode: Mode, action: &Action) {
         self.emit(EngineEvent::Action { mode, login: self.login(action.account_id()), description: self.describe(action) });
+    }
+
+    /// Reports an event (used by the supervisor).
+    pub fn notify(&self, event: EngineEvent) {
+        self.emit(event);
     }
 
     fn warn(&self, message: String) {

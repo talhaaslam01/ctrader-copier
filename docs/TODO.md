@@ -24,14 +24,15 @@ Remaining work after the desktop app's first version (updated 2026-12-20). Spec:
 - [x] Dry-run simulates the copy filling with the master; the Positions page lists pending orders and their copies.
 - [x] Engine + mock-server tests, including dry-run sends nothing.
 
-## 4. Reconnect, missed trades, persistence
+## 4. Reconnect, missed trades, persistence (done on `feat/reconnect`)
 
-- [ ] Automatic reconnect with backoff on `ConnectionLost` / `ClientDisconnected` / account disconnect; re-authorize and re-subscribe.
-- [ ] Re-sync on every (re)connect: reconcile master and followers, re-link copies by label (startup already does this).
-- [ ] Missed trades: copy a master position opened while offline only if the price is within `missed_trade_max_pips`; otherwise skip and flag. Always reconcile closes and SL/TP of existing copies.
-- [ ] Decide what to do with orphan copies (follower copy whose master position is gone): close or flag.
-- [ ] Handle `AccountsTokenInvalidated` while running: refresh the token and re-authorize instead of stopping.
-- [ ] Local SQLite database: activity log, trade history, latency samples.
+- [x] Automatic reconnect with backoff (1, 2, 5, 10, 30, then every 60 s) on connection loss, client/account disconnects; re-authorize and re-subscribe (`runner::spawn_supervised` + `SessionConnector`).
+- [x] Re-sync on every reconnect (`Engine::resync`): followers re-read, offline closes/partial closes/SL-TP changes applied (partial closes by target size, not percentage).
+- [x] Missed trades: copied only if the latest tick is within `missed_trade_max_pips` (default 3) of the master's entry; otherwise skipped with the distance.
+- [x] Orphan copies (master position/order gone) are closed/cancelled at startup and after re-sync (closes always reconcile).
+- [x] `AccountsTokenInvalidated` while running: token is force-refreshed and accounts re-authorized; stops only if the refresh is refused.
+- [x] The desktop app saves its activity log to `activity.jsonl` and reloads it on startup.
+- [ ] SQLite database for trade history and latency samples (moved to step 6 together with history/stats).
 
 ## 5. Risk guards
 
@@ -42,7 +43,7 @@ Remaining work after the desktop app's first version (updated 2026-12-20). Spec:
 
 ## 6. Desktop app (remaining)
 
-- [ ] Save the activity log to disk (today it is in memory only; the CLI writes `copier.log`).
+- [x] Save the activity log to disk (`activity.jsonl`, done in step 4).
 - [ ] Desktop notifications and sound for failed copies, warnings and disconnects.
 - [ ] System tray icon, minimize to tray, start with Windows, auto-reconnect on launch.
 - [ ] Trade history and stats per follower (P/L, slippage, missed copies); latency chart.

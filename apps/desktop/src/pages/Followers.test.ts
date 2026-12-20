@@ -6,8 +6,8 @@ describe('copy settings form mapping', () => {
   const settings: CopierSettings = {
     master: 1,
     followers: [
-      { login: 2, enabled: true, multiplier: 0.5, sl_tp_mode: 'absolute', max_slippage_pips: null, max_lots: 2, symbols: ['EURUSD'] },
-      { login: 3, enabled: false, multiplier: 1, sl_tp_mode: 'relative', max_slippage_pips: 3, max_lots: null, symbols: null },
+      { login: 2, enabled: true, multiplier: 0.5, sl_tp_mode: 'absolute', max_slippage_pips: null, missed_trade_max_pips: 4, max_lots: 2, symbols: ['EURUSD'] },
+      { login: 3, enabled: false, multiplier: 1, sl_tp_mode: 'relative', max_slippage_pips: 3, missed_trade_max_pips: null, max_lots: null, symbols: null },
     ],
     names: { '1': 'FTMO 10k', '2': 'Funded 100k', '9': 'Old account' },
   };

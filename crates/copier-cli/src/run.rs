@@ -84,13 +84,14 @@ pub async fn run(data_dir: &Path, live: bool) -> Result<()> {
     println!("Activity is also appended to {}. Press Ctrl+C to stop.\n", log_path.display());
     let engine = Engine::start(setup, out_tx).await?;
 
-    let result = runner::spawn(engine, events, None)
+    let connector = copier_core::session::SessionConnector { data_dir: data_dir.to_path_buf(), creds: creds.clone(), accounts: resolved.all() };
+    let result = runner::spawn_supervised(engine, events, connector, None)
         .run_until(async {
             let _ = tokio::signal::ctrl_c().await;
         })
         .await;
     let _ = printer.await;
-    result.context("copier stopped (automatic reconnect comes in milestone 4)")?;
+    result.context("copier stopped")?;
     println!("Stopped.");
     Ok(())
 }
@@ -149,5 +150,9 @@ fn format_event(ev: &EngineEvent) -> String {
             latency_ms.map_or(String::new(), |ms| format!(", {ms} ms after master"))
         ),
         EngineEvent::Warning { message } => format!("[{ts}] WARN     {message}"),
+        EngineEvent::Reconnecting { attempt, delay_secs, reason } => {
+            format!("[{ts}] RECONN   connection lost ({reason}); attempt {attempt} in {delay_secs}s")
+        }
+        EngineEvent::Reconnected { attempts } => format!("[{ts}] RECONN   reconnected after {attempts} attempt(s) and re-synced"),
     }
 }
