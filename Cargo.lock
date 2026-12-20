@@ -683,6 +683,7 @@ name = "copier-desktop"
 version = "0.1.0"
 dependencies = [
  "copier-core",
+ "gio",
  "serde",
  "serde_json",
  "tauri",

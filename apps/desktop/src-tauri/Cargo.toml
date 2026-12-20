@@ -19,6 +19,10 @@ tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 tokio = { version = "1.54.2", features = ["sync", "time", "macros", "rt"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# D-Bus check for a tray host (already part of the GTK stack).
+gio = "0.22"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

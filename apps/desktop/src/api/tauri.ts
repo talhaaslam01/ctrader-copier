@@ -37,6 +37,7 @@ export const tauriBackend: Backend = {
     if (granted) sendNotification({ title, body });
   },
   setCloseToTray: (enabled) => invoke('set_close_to_tray', { enabled }),
+  trayAvailable: () => invoke('tray_available'),
   appVersion: () => invoke('app_version'),
   checkForUpdate: () => invoke('check_for_update'),
   openUrl: (url) => openUrl(url),

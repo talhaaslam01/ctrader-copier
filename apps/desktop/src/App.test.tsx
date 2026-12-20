@@ -83,6 +83,18 @@ describe('App (mock backend)', () => {
     expect(JSON.parse(window.localStorage.getItem('copier.alerts')!).notifications).toBe(false);
   });
 
+  it('explains that closing quits when there is no system tray', async () => {
+    window.localStorage.clear();
+    render(<App backend={createMockBackend({ autoplay: false, trayAvailable: false })} />);
+    await userEvent.click(await screen.findByText('Settings'));
+    expect(await screen.findByText(/no system tray on this desktop/i)).toBeInTheDocument();
+    const toggle = screen.getByRole('switch', { name: /keep running in the tray/i });
+    expect(toggle).toBeDisabled();
+    expect(toggle).not.toBeChecked();
+    // The saved preference is kept for desktops that have a tray.
+    expect(JSON.parse(window.localStorage.getItem('copier.alerts') ?? '{"closeToTray":true}').closeToTray).toBe(true);
+  });
+
   it('shows setup steps when nothing is configured', async () => {
     render(<App backend={createMockBackend({ autoplay: false, configured: false, signedIn: false })} />);
     expect(await screen.findByText(/finish setting up/i)).toBeInTheDocument();

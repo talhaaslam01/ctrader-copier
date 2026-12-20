@@ -84,6 +84,13 @@ pub fn set_close_to_tray(state: State<'_, crate::CloseToTray>, enabled: bool) {
     state.0.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether a tray icon is visible (false e.g. under WSLg), so closing the
+/// window can keep the app running.
+#[tauri::command]
+pub fn tray_available(app: tauri::AppHandle) -> bool {
+    crate::tray_usable(&app)
+}
+
 /// Closes all copies, cancels pending copies and pauses copying.
 #[tauri::command]
 pub fn panic_copier(svc: State<'_, CopierService>) -> Res<()> {

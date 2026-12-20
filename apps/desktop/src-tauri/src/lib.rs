@@ -2,6 +2,7 @@
 
 mod commands;
 pub mod service;
+mod tray_host;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +16,15 @@ use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 /// Whether closing the window hides it to the tray (copier keeps running)
 /// instead of quitting. Set from the UI preference.
 pub struct CloseToTray(pub AtomicBool);
+
+/// Whether the tray icon was created.
+struct TrayBuilt(AtomicBool);
+
+/// True when a tray icon is actually visible, so a hidden window can be
+/// brought back from it. Checked each time (a panel may start later).
+pub fn tray_usable(app: &AppHandle) -> bool {
+    app.try_state::<TrayBuilt>().is_some_and(|t| t.0.load(Ordering::Relaxed)) && tray_host::present()
+}
 
 fn show_main_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -82,19 +92,22 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(CloseToTray(AtomicBool::new(true)))
+        .manage(TrayBuilt(AtomicBool::new(false)))
         .setup(|app| {
             let data_dir = copier_core::config::data_dir()?;
             app.manage(CopierService::new(data_dir, Arc::new(TauriSink(app.handle().clone()))));
-            // No tray (missing appindicator library, or no system tray): run without it.
-            if let Err(e) = build_tray(app) {
-                eprintln!("tray icon unavailable: {e}");
-                app.state::<CloseToTray>().0.store(false, Ordering::Relaxed);
+            // No tray (missing appindicator library): run without it.
+            match build_tray(app) {
+                Ok(()) => app.state::<TrayBuilt>().0.store(true, Ordering::Relaxed),
+                Err(e) => eprintln!("tray icon unavailable: {e}"),
             }
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Without a visible tray (e.g. WSLg), closing the window quits.
             if let WindowEvent::CloseRequested { api, .. } = event
                 && window.state::<CloseToTray>().0.load(Ordering::Relaxed)
+                && tray_usable(window.app_handle())
             {
                 // Keep the copier running in the tray; quit from the tray menu.
                 api.prevent_close();
@@ -116,6 +129,7 @@ pub fn run() {
             commands::stop_copier,
             commands::panic_copier,
             commands::set_close_to_tray,
+            commands::tray_available,
             commands::app_version,
             commands::check_for_update,
             commands::status,

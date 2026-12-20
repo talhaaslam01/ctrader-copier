@@ -252,8 +252,10 @@ function AlertsCard() {
   const { backend } = useCopier();
   const [prefs, setPrefs] = useState<AlertPrefs>(loadAlertPrefs);
   const [autostart, setAutostart] = useState<boolean | null>(null);
+  const [tray, setTray] = useState(true);
   useEffect(() => {
     backend.autostartEnabled().then(setAutostart, () => setAutostart(null));
+    backend.trayAvailable().then(setTray, () => setTray(true));
   }, [backend]);
 
   const update = (patch: Partial<AlertPrefs>) => {
@@ -289,9 +291,15 @@ function AlertsCard() {
         </Group>
         <Switch
           label="Keep running in the tray when the window is closed"
-          description="The copier keeps working; quit from the tray icon's menu."
-          checked={prefs.closeToTray}
+          description={
+            tray
+              ? "The copier keeps working; quit from the tray icon's menu."
+              : 'No system tray on this desktop (e.g. WSL), so closing the window quits the app.'
+          }
+          checked={tray && prefs.closeToTray}
+          disabled={!tray}
           onChange={(e) => update({ closeToTray: e.currentTarget.checked })}
+          data-testid="tray-switch"
         />
         <Switch
           label="Start with Windows"

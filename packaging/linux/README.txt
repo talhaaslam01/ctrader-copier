@@ -12,6 +12,8 @@ WSL (Windows Subsystem for Linux)
 - Works with WSLg (Windows 11, or Windows 10 with WSLg): the window opens on
   the Windows desktop, rendered on the GPU. If the window stays blank, start
   it with CPU rendering instead:  WEBKIT_DISABLE_DMABUF_RENDERER=1 ./ctrader-copier
+- WSLg has no system tray, so closing the window quits the app (the "keep
+  running in the tray" setting only applies where a tray icon is shown).
 
 Where your settings are stored
 - By default in ~/.local/share/ctrader-copier, so they stay when you replace

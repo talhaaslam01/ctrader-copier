@@ -43,6 +43,8 @@ export interface Backend {
   notify(title: string, body: string): Promise<void>;
   /** Whether closing the window keeps the copier running in the tray. */
   setCloseToTray(enabled: boolean): Promise<void>;
+  /** Whether a tray icon is visible (false e.g. under WSLg, where closing the window quits). */
+  trayAvailable(): Promise<boolean>;
   /** Start with Windows; `null` when not supported (e.g. in a browser). */
   autostartEnabled(): Promise<boolean | null>;
   setAutostart(enabled: boolean): Promise<void>;

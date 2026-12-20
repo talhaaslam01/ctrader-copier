@@ -27,6 +27,8 @@ export interface MockOptions {
   seedActivity?: boolean;
   /** Days until the demo access token expires (negative = already expired). */
   tokenDaysLeft?: number;
+  /** Whether a tray icon is shown (default true). */
+  trayAvailable?: boolean;
 }
 
 const MASTER = 5100001;
@@ -274,6 +276,9 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
       sentNotifications.push({ title, body });
     },
     async setCloseToTray() {},
+    async trayAvailable() {
+      return opts.trayAvailable ?? true;
+    },
     async autostartEnabled() {
       return autostart;
     },
