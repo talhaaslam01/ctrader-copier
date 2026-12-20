@@ -1,7 +1,7 @@
 //! Pure decision logic: master change + follower state → follower actions.
 
-use super::classify::{CloseCause, MasterChange, ProtectionCause};
-use super::model::{BreakEven, PositionSnapshot, Protection, copy_label};
+use super::classify::{CloseCause, MasterChange, OrderChange, ProtectionCause};
+use super::model::{BreakEven, OrderSnapshot, PendingKind, PositionSnapshot, Protection, copy_label};
 use super::settings::FollowerSettings;
 use crate::copy::protection::{self, Levels, RelativeLevels, TpLevel};
 use crate::copy::volume::{self, PartialClose, VolumeCap, VolumeDecision, VolumeSkip};
@@ -20,6 +20,8 @@ pub struct FollowerView<'a> {
     pub spec: Option<&'a SymbolSpec>,
     /// Follower positions copying the master position.
     pub linked: Vec<&'a PositionSnapshot>,
+    /// Follower pending orders copying the master position's pending order.
+    pub pending: Vec<&'a OrderSnapshot>,
 }
 
 /// Open a follower position (market-range order).
@@ -62,11 +64,47 @@ pub struct AmendOrder {
     pub protection: Protection,
 }
 
+/// Place (or, with `order_id`, modify) a follower pending order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingOrder {
+    pub account_id: i64,
+    pub master_position_id: i64,
+    /// The follower order to modify; `None` places a new one.
+    pub order_id: Option<i64>,
+    pub symbol_id: i64,
+    pub side: Side,
+    pub kind: PendingKind,
+    pub volume: i64,
+    /// Limit price (limit) or stop price (stop / stop-limit).
+    pub price: f64,
+    /// Stop-limit range in points.
+    pub slippage_points: Option<i64>,
+    /// How SL/TP are sent: exact prices, or distances anchored to the fill.
+    pub mode: SlTpMode,
+    /// Absolute SL/TP (sent as distances from `price` in relative mode).
+    pub levels: Levels,
+    pub tp_levels: Vec<TpLevel>,
+    pub break_even: Option<BreakEven>,
+    pub trailing: bool,
+    pub expires_at_ms: Option<i64>,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CancelPending {
+    pub account_id: i64,
+    pub order_id: i64,
+    pub master_position_id: i64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Open(OpenOrder),
     Close(CloseOrder),
     Amend(AmendOrder),
+    PlacePending(PendingOrder),
+    ModifyPending(PendingOrder),
+    CancelPending(CancelPending),
 }
 
 impl Action {
@@ -75,6 +113,8 @@ impl Action {
             Action::Open(o) => o.account_id,
             Action::Close(c) => c.account_id,
             Action::Amend(a) => a.account_id,
+            Action::PlacePending(p) | Action::ModifyPending(p) => p.account_id,
+            Action::CancelPending(c) => c.account_id,
         }
     }
 
@@ -83,6 +123,8 @@ impl Action {
             Action::Open(o) => o.master_position_id,
             Action::Close(c) => c.master_position_id,
             Action::Amend(a) => a.master_position_id,
+            Action::PlacePending(p) | Action::ModifyPending(p) => p.master_position_id,
+            Action::CancelPending(c) => c.master_position_id,
         }
     }
 }
@@ -124,6 +166,12 @@ pub fn plan(change: &MasterChange, followers: &[FollowerView<'_>]) -> Plan {
     for f in followers.iter().filter(|f| f.settings.enabled) {
         match change {
             MasterChange::Opened { position, fill_price, .. } => {
+                if !f.pending.is_empty() || !f.linked.is_empty() {
+                    // A filled master pending order: the follower's own pending copy
+                    // fills (or already filled) by itself, so no market copy.
+                    plan.notice(f, position.position_id, NoticeKind::Info, "master pending order filled; the follower's pending copy fills on its own");
+                    continue;
+                }
                 plan_open(&mut plan, f, position, position.volume, *fill_price);
             }
             // Added volume is copied as a separate follower position linked to
@@ -151,6 +199,114 @@ pub fn plan(change: &MasterChange, followers: &[FollowerView<'_>]) -> Plan {
         }
     }
     plan
+}
+
+/// Decides what every enabled follower should do about a master pending-order change.
+pub fn plan_order(change: &OrderChange, followers: &[FollowerView<'_>]) -> Plan {
+    let mut plan = Plan::default();
+    let master = change.order();
+    for f in followers.iter().filter(|f| f.settings.enabled) {
+        let Some(mid) = master.position_id else {
+            if matches!(change, OrderChange::Placed(_)) {
+                plan.notice(f, master.order_id, NoticeKind::Skipped, "master order has no position id to link a copy to");
+            }
+            continue;
+        };
+        match change {
+            OrderChange::Placed(o) => {
+                if let Some(order) = pending_order(&mut plan, f, o, mid, None) {
+                    plan.actions.push(Action::PlacePending(order));
+                }
+            }
+            OrderChange::Amended { order, .. } => {
+                for copy in &f.pending {
+                    if let Some(desired) = pending_order(&mut plan, f, order, mid, Some(copy.order_id))
+                        && !matches_copy(&desired, copy, f.spec)
+                    {
+                        plan.actions.push(Action::ModifyPending(desired));
+                    }
+                }
+            }
+            OrderChange::Ended { .. } => {
+                for copy in &f.pending {
+                    plan.actions.push(Action::CancelPending(CancelPending { account_id: f.account_id, order_id: copy.order_id, master_position_id: mid }));
+                }
+            }
+            // The follower's copy fills by itself; the position is handled as MasterChange::Opened.
+            OrderChange::Filled(_) => {}
+        }
+    }
+    plan
+}
+
+/// The follower order mirroring `master`, or `None` (with a notice) if it can't be copied.
+fn pending_order(plan: &mut Plan, f: &FollowerView<'_>, master: &OrderSnapshot, mid: i64, order_id: Option<i64>) -> Option<PendingOrder> {
+    let symbol = f.symbol_name.unwrap_or("symbol");
+    if !f.settings.copies_symbol(f.symbol_name) {
+        plan.notice(f, mid, NoticeKind::Skipped, format!("{symbol} is not in this follower's symbol list"));
+        return None;
+    }
+    let (Some(mspec), Some(spec)) = (f.master_spec, f.spec) else {
+        plan.notice(f, mid, NoticeKind::Skipped, format!("{symbol} is not available on this follower"));
+        return None;
+    };
+    let volume = match volume::follower_volume(master.volume, mspec, spec, &f.settings.volume_rules()) {
+        VolumeDecision::Copy { volume, capped } => {
+            if let Some(VolumeCap::MaxLots { requested } | VolumeCap::SymbolMax { requested }) = capped {
+                plan.notice(f, mid, NoticeKind::Adjusted, format!("pending order capped at {} lots instead of {}", lots(volume, spec), lots(requested, spec)));
+            }
+            volume
+        }
+        VolumeDecision::Skip(VolumeSkip::BelowMinimum { computed, min }) => {
+            plan.notice(f, mid, NoticeKind::Skipped, format!("{} lots after multiplier is below the minimum {} lots", lots(computed, spec), lots(min, spec)));
+            return None;
+        }
+        VolumeDecision::Skip(VolumeSkip::InvalidMultiplier) => {
+            plan.notice(f, mid, NoticeKind::Skipped, "invalid multiplier");
+            return None;
+        }
+    };
+    let price = spec.round_price(master.price);
+    let p = &master.protection;
+    let round = |v: Option<f64>| v.map(|x| spec.round_price(x));
+    let scaled = protection::scale_tp_levels(&p.tp_levels, master.volume, volume, spec, SlTpMode::Absolute, price, price);
+    Some(PendingOrder {
+        account_id: f.account_id,
+        master_position_id: mid,
+        order_id,
+        symbol_id: spec.symbol_id,
+        side: master.side,
+        kind: master.kind,
+        volume,
+        price,
+        slippage_points: master.slippage_points,
+        mode: f.settings.sl_tp_mode,
+        levels: Levels { stop_loss: round(p.stop_loss), take_profit: round(p.take_profit) },
+        tp_levels: scaled.levels,
+        break_even: p.break_even,
+        trailing: p.trailing && p.stop_loss.is_some(),
+        expires_at_ms: master.expires_at_ms,
+        label: copy_label(mid),
+    })
+}
+
+/// True if the follower's pending copy already matches the desired order.
+fn matches_copy(desired: &PendingOrder, copy: &OrderSnapshot, spec: Option<&SymbolSpec>) -> bool {
+    let tol = spec.map_or(1e-9, |s| s.point_size() / 2.0);
+    let eq = |a: Option<f64>, b: Option<f64>| match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => (a - b).abs() < tol,
+        _ => false,
+    };
+    (desired.price - copy.price).abs() < tol
+        && desired.volume == copy.volume
+        && desired.expires_at_ms == copy.expires_at_ms
+        && eq(desired.levels.stop_loss, copy.protection.stop_loss)
+        && eq(desired.levels.take_profit, copy.protection.take_profit)
+        && desired.tp_levels.len() == copy.protection.tp_levels.len()
+        && desired.tp_levels.iter().zip(&copy.protection.tp_levels).all(|(a, b)| a.volume == b.volume && (a.price - b.price).abs() < tol)
+        && desired.break_even == copy.protection.break_even
+        && desired.trailing == copy.protection.trailing
 }
 
 fn lots(v: i64, spec: &SymbolSpec) -> String {
@@ -356,7 +512,7 @@ mod tests {
     }
 
     fn view<'a>(settings: &'a FollowerSettings, spec: &'a SymbolSpec, linked: Vec<&'a PositionSnapshot>) -> FollowerView<'a> {
-        FollowerView { account_id: F, settings, master_spec: Some(spec), symbol_name: Some("EURUSD"), spec: Some(spec), linked }
+        FollowerView { account_id: F, settings, master_spec: Some(spec), symbol_name: Some("EURUSD"), spec: Some(spec), linked, pending: vec![] }
     }
 
     fn opened(position: PositionSnapshot, fill: f64) -> MasterChange {
@@ -604,6 +760,139 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    fn master_order(price: f64) -> OrderSnapshot {
+        OrderSnapshot {
+            account_id: 1,
+            order_id: 7,
+            position_id: Some(100),
+            symbol_id: 1,
+            side: Side::Buy,
+            kind: PendingKind::Limit,
+            volume: LOT,
+            price,
+            slippage_points: None,
+            protection: Protection { stop_loss: Some(1.09300), take_profit: Some(1.10000), ..Default::default() },
+            expires_at_ms: Some(1_900_000_000_000),
+            label: None,
+        }
+    }
+
+    fn copy_of(p: &PendingOrder, order_id: i64) -> OrderSnapshot {
+        OrderSnapshot {
+            account_id: p.account_id,
+            order_id,
+            position_id: Some(9000),
+            symbol_id: p.symbol_id,
+            side: p.side,
+            kind: p.kind,
+            volume: p.volume,
+            price: p.price,
+            slippage_points: p.slippage_points,
+            protection: Protection {
+                stop_loss: p.levels.stop_loss,
+                take_profit: p.levels.take_profit,
+                tp_levels: p.tp_levels.clone(),
+                break_even: p.break_even,
+                trailing: p.trailing,
+            },
+            expires_at_ms: p.expires_at_ms,
+            label: Some(p.label.clone()),
+        }
+    }
+
+    #[test]
+    fn placed_pending_order_is_copied_with_scaled_volume() {
+        let spec = eurusd();
+        let mut s = FollowerSettings::new(7);
+        s.multiplier = 0.5;
+        let p = plan_order(&OrderChange::Placed(master_order(1.09500)), &[view(&s, &spec, vec![])]);
+        match p.actions.as_slice() {
+            [Action::PlacePending(o)] => {
+                assert_eq!((o.kind, o.side, o.volume, o.price), (PendingKind::Limit, Side::Buy, LOT / 2, 1.095));
+                assert_eq!(o.order_id, None);
+                assert_eq!(o.levels, Levels { stop_loss: Some(1.093), take_profit: Some(1.1) });
+                assert_eq!(o.mode, SlTpMode::Relative);
+                assert_eq!(o.expires_at_ms, Some(1_900_000_000_000));
+                assert_eq!(o.label, "cpy:100");
+            }
+            other => panic!("{other:?} {:?}", p.notices),
+        }
+    }
+
+    #[test]
+    fn pending_order_skips_follow_the_same_rules() {
+        let spec = eurusd();
+        let mut tiny = FollowerSettings::new(7);
+        tiny.multiplier = 0.001;
+        let p = plan_order(&OrderChange::Placed(master_order(1.095)), &[view(&tiny, &spec, vec![])]);
+        assert!(p.actions.is_empty());
+        assert!(p.notices[0].message.contains("below the minimum"));
+
+        let s = FollowerSettings::new(7);
+        let mut no_pos = master_order(1.095);
+        no_pos.position_id = None;
+        let p = plan_order(&OrderChange::Placed(no_pos), &[view(&s, &spec, vec![])]);
+        assert!(p.notices[0].message.contains("no position id"));
+    }
+
+    #[test]
+    fn amended_master_order_modifies_the_copy_only_when_different() {
+        let spec = eurusd();
+        let s = FollowerSettings::new(7);
+        let placed = match plan_order(&OrderChange::Placed(master_order(1.095)), &[view(&s, &spec, vec![])]).actions.remove(0) {
+            Action::PlacePending(o) => o,
+            other => panic!("{other:?}"),
+        };
+        let copy = copy_of(&placed, 555);
+
+        // Price moved on the master → modify the follower's order 555.
+        let change = OrderChange::Amended { order: master_order(1.094), previous: Box::new(master_order(1.095)) };
+        let mut v = view(&s, &spec, vec![]);
+        v.pending = vec![&copy];
+        match plan_order(&change, &[v.clone()]).actions.as_slice() {
+            [Action::ModifyPending(o)] => assert_eq!((o.order_id, o.price), (Some(555), 1.094)),
+            other => panic!("{other:?}"),
+        }
+
+        // Already in line → nothing.
+        let same = OrderChange::Amended { order: master_order(1.095), previous: Box::new(master_order(1.096)) };
+        assert!(plan_order(&same, &[v]).actions.is_empty());
+    }
+
+    #[test]
+    fn ended_master_order_cancels_copies_and_fill_opens_nothing() {
+        let spec = eurusd();
+        let s = FollowerSettings::new(7);
+        let placed = match plan_order(&OrderChange::Placed(master_order(1.095)), &[view(&s, &spec, vec![])]).actions.remove(0) {
+            Action::PlacePending(o) => o,
+            other => panic!("{other:?}"),
+        };
+        let copy = copy_of(&placed, 555);
+        let mut v = view(&s, &spec, vec![]);
+        v.pending = vec![&copy];
+
+        let ended = OrderChange::Ended { order: master_order(1.095), reason: super::super::classify::OrderEnd::Expired };
+        assert_eq!(
+            plan_order(&ended, &[v.clone()]).actions,
+            vec![Action::CancelPending(CancelPending { account_id: F, order_id: 555, master_position_id: 100 })]
+        );
+        assert!(plan_order(&OrderChange::Filled(master_order(1.095)), &[v.clone()]).actions.is_empty());
+
+        // The resulting master position does not trigger a market copy.
+        let p = plan(&opened(master(), 1.095), &[v]);
+        assert!(p.actions.is_empty());
+        assert_eq!(p.notices[0].kind, NoticeKind::Info);
+    }
+
+    #[test]
+    fn opened_position_already_copied_by_a_filled_pending_order_is_not_copied_again() {
+        let spec = eurusd();
+        let s = FollowerSettings::new(7);
+        let filled_copy = follower_pos(LOT, 1.095, Protection::default());
+        let p = plan(&opened(master(), 1.095), &[view(&s, &spec, vec![&filled_copy])]);
+        assert!(p.actions.is_empty());
     }
 
     #[test]

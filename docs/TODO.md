@@ -10,15 +10,19 @@ Remaining work after the desktop app's first version (updated 2026-12-20). Spec:
   - [ ] Follower positions echo the order `label` (`cpy:<master position id>`), which the engine uses to link copies.
   - [ ] `slippageInPoints` units: assumed 1 point = 10^-digits (3 pips = 30 points on 5-digit FX).
   - [ ] Advanced TP levels: confirm whether `advancedTakeProfit` includes the final TP or only the extra levels.
+  - [ ] Pending orders: a new master limit/stop order arrives as `ORDER_ACCEPTED` with `positionId` already set (copies are labelled with it); edits arrive as `ORDER_REPLACED`; a fill arrives as `ORDER_FILLED` with the opened position.
+  - [ ] Follower pending copies echo the `cpy:` label on their orders.
 - [ ] Fix whatever differs, then merge `feat/connectivity` → `feat/copy-engine` → `feat/gui` into `main`.
 
-## 3. Pending orders
+## 3. Pending orders (done on `feat/pending-orders`, pending real-market validation)
 
-- [ ] Copy limit, stop and stop-limit orders: same entry price, volume × multiplier, `cpy:` label.
-- [ ] Mirror amendments (price, SL/TP, expiry, volume), cancellations and expiries.
-- [ ] Pending SL/TP: relative mode anchors to the actual fill (relative fields), absolute mode uses exact prices; advanced TP and break-even on pending orders.
-- [ ] Classify master pending-order events (`ORDER_ACCEPTED` / `ORDER_REPLACED` / `ORDER_CANCELLED` / `ORDER_EXPIRED` with no open position).
-- [ ] Engine + mock-server tests, including dry-run sends nothing.
+- [x] Copy limit, stop and stop-limit orders: same entry price, volume × multiplier, `cpy:` label.
+- [x] Mirror amendments (price, SL/TP, expiry, volume), cancellations, expiries and rejections.
+- [x] Pending SL/TP: relative mode anchors to the actual fill (relative fields), absolute mode uses exact prices; advanced TP and break-even on pending orders.
+- [x] Classify master pending-order events (`MasterOrders` in classify.rs).
+- [x] A filled master pending order does not trigger a market copy when the follower has a pending copy or already-filled position.
+- [x] Dry-run simulates the copy filling with the master; the Positions page lists pending orders and their copies.
+- [x] Engine + mock-server tests, including dry-run sends nothing.
 
 ## 4. Reconnect, missed trades, persistence
 

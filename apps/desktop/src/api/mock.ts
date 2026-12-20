@@ -11,6 +11,7 @@ import type {
   EngineEvent,
   EngineSnapshot,
   Mode,
+  OrderView,
   PositionView,
 } from './types';
 import { EMPTY_SNAPSHOT, STOPPED } from './types';
@@ -56,6 +57,8 @@ type Step = (mode: Mode, sim: Sim) => EngineEvent[];
 interface Sim {
   master: PositionView[];
   followers: PositionView[];
+  masterOrders: OrderView[];
+  followerOrders: OrderView[];
   nextSimId: number;
 }
 
@@ -125,6 +128,17 @@ const SCRIPT: Step[] = [
     ];
   },
   (mode, sim) => {
+    const order: OrderView = { login: MASTER, orderId: 7001, simulated: false, symbol: 'USDJPY', side: 'Sell', kind: 'limit', lots: 0.5, price: 158.45, stopLoss: 158.95, takeProfit: 157.2, expiresAtMs: null, positionId: 1004 };
+    sim.masterOrders.push(order);
+    const copyId = mode === 'dryRun' ? -sim.nextSimId++ : 990000 + sim.nextSimId++;
+    sim.followerOrders.push({ ...order, login: FOLLOWER_A, orderId: copyId, simulated: mode === 'dryRun', positionId: 1004 });
+    return [
+      { type: 'masterChange', description: 'master placed LIMIT SELL 0.50 lots USDJPY @ 158.45 (order #7001) SL 158.95 TP 157.2' },
+      { type: 'action', mode, login: FOLLOWER_A, description: 'PLACE LIMIT SELL 0.50 lots USDJPY @ 158.45 SL 158.95 TP 157.2 (relative) (copy of master #1004)' },
+      { type: 'notice', login: FOLLOWER_B, kind: 'skipped', message: "master #1004: USDJPY is not in this follower's symbol list" },
+    ];
+  },
+  (mode, sim) => {
     const m = sim.master.find((p) => p.positionId === 1001);
     if (!m) return [];
     m.stopLoss = 1.0845;
@@ -171,7 +185,7 @@ export function createMockBackend(opts: MockOptions = {}): Backend {
   let activity: ActivityEntry[] = [];
   let nextId = 1;
   let timer: ReturnType<typeof setInterval> | null = null;
-  let sim: Sim = { master: [], followers: [], nextSimId: 1 };
+  let sim: Sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: 1 };
   let stepIndex = 0;
   const listeners = new Set<BackendHandlers>();
   const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
@@ -186,14 +200,20 @@ export function createMockBackend(opts: MockOptions = {}): Backend {
     listeners.forEach((l) => l.status?.(s));
   };
   const publish = (mode: Mode) => {
-    snapshot = { mode, master: structuredClone(sim.master), followers: structuredClone(sim.followers) };
+    snapshot = {
+      mode,
+      master: structuredClone(sim.master),
+      followers: structuredClone(sim.followers),
+      masterOrders: structuredClone(sim.masterOrders),
+      followerOrders: structuredClone(sim.followerOrders),
+    };
     listeners.forEach((l) => l.snapshot?.(snapshot));
   };
   const step = () => {
     const mode = status.mode ?? 'dryRun';
     const events = SCRIPT[stepIndex % SCRIPT.length](mode, sim);
     stepIndex++;
-    if (stepIndex % SCRIPT.length === 0) sim = { master: [], followers: [], nextSimId: sim.nextSimId };
+    if (stepIndex % SCRIPT.length === 0) sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: sim.nextSimId };
     events.forEach((e) => push(e));
     publish(mode);
   };
@@ -256,7 +276,7 @@ export function createMockBackend(opts: MockOptions = {}): Backend {
       setStatus({ state: 'starting', mode, error: null, startedAtMs: null });
       await delay(600);
       setStatus({ state: 'running', mode, error: null, startedAtMs: Date.now() });
-      sim = { master: [], followers: [], nextSimId: 1 };
+      sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: 1 };
       stepIndex = 0;
       push({ type: 'started', mode, masterLogin: settings.master, followers: settings.followers.filter((f) => f.enabled).map((f) => f.login), masterPositions: 0, linkedPositions: 0 });
       publish(mode);
@@ -269,7 +289,7 @@ export function createMockBackend(opts: MockOptions = {}): Backend {
     async stop() {
       if (timer) clearInterval(timer);
       timer = null;
-      sim = { master: [], followers: [], nextSimId: 1 };
+      sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: 1 };
       snapshot = EMPTY_SNAPSHOT;
       listeners.forEach((l) => l.snapshot?.(snapshot));
       setStatus(STOPPED);

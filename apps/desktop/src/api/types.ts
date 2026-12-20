@@ -114,11 +114,31 @@ export interface PositionView {
   copiedFrom: number | null;
 }
 
+export type PendingKind = 'limit' | 'stop' | 'stopLimit';
+
+export interface OrderView {
+  login: number;
+  orderId: number;
+  simulated: boolean;
+  symbol: string;
+  side: Side;
+  kind: PendingKind;
+  lots: number;
+  price: number;
+  stopLoss: number | null;
+  takeProfit: number | null;
+  expiresAtMs: number | null;
+  /** Master: the position the order fills into. Follower: the master position it copies. */
+  positionId: number | null;
+}
+
 export interface EngineSnapshot {
   mode: Mode;
   master: PositionView[];
   followers: PositionView[];
+  masterOrders: OrderView[];
+  followerOrders: OrderView[];
 }
 
 export const STOPPED: CopierStatus = { state: 'stopped', mode: null, error: null, startedAtMs: null };
-export const EMPTY_SNAPSHOT: EngineSnapshot = { mode: 'dryRun', master: [], followers: [] };
+export const EMPTY_SNAPSHOT: EngineSnapshot = { mode: 'dryRun', master: [], followers: [], masterOrders: [], followerOrders: [] };

@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 
-use super::model::{PositionSnapshot, Protection};
-use super::planner::{Action, AmendOrder, CloseOrder, OpenOrder};
+use super::model::{OrderSnapshot, PendingKind, PositionSnapshot, Protection};
+use super::planner::{Action, AmendOrder, CancelPending, CloseOrder, OpenOrder, PendingOrder};
 use crate::client::Client;
-use crate::copy::{from_relative_units, protection};
+use crate::copy::{SlTpMode, from_relative_units, protection};
 use crate::error::Result;
 use crate::proto::{self, ProtoOaExecutionType as Exec, ProtoOaOrderType, ProtoOaPositionStatus};
 
@@ -15,6 +15,7 @@ use crate::proto::{self, ProtoOaExecutionType as Exec, ProtoOaOrderType, ProtoOa
 #[derive(Debug, Default)]
 pub struct FollowerBook {
     positions: HashMap<i64, HashMap<i64, PositionSnapshot>>,
+    orders: HashMap<i64, HashMap<i64, OrderSnapshot>>,
     simulated: i64,
 }
 
@@ -60,6 +61,75 @@ impl FollowerBook {
 
     pub fn remove(&mut self, account_id: i64, position_id: i64) -> Option<PositionSnapshot> {
         self.positions.get_mut(&account_id)?.remove(&position_id)
+    }
+
+    /// Follower pending orders on `account_id` that copy `master_position_id`'s order.
+    pub fn pending_for(&self, account_id: i64, master_position_id: i64) -> Vec<&OrderSnapshot> {
+        let mut out: Vec<_> = self
+            .orders
+            .get(&account_id)
+            .into_iter()
+            .flat_map(|m| m.values())
+            .filter(|o| o.copied_from() == Some(master_position_id))
+            .collect();
+        out.sort_by_key(|o| o.order_id);
+        out
+    }
+
+    pub fn all_orders(&self) -> impl Iterator<Item = &OrderSnapshot> {
+        self.orders.values().flat_map(|m| m.values())
+    }
+
+    /// Tracks a pending order if it carries a copy label.
+    pub fn upsert_order(&mut self, order: OrderSnapshot) {
+        if order.copied_from().is_some() {
+            self.orders.entry(order.account_id).or_default().insert(order.order_id, order);
+        }
+    }
+
+    /// Applies the order part of a follower execution event (pending copies).
+    pub fn apply_order(&mut self, account_id: i64, ev: &proto::ProtoOaExecutionEvent) {
+        let Some(o) = &ev.order else { return };
+        if PendingKind::from_proto(o.order_type()).is_none() || o.closing_order == Some(true) {
+            return;
+        }
+        match ev.execution_type() {
+            Exec::OrderAccepted | Exec::OrderReplaced => {
+                if let Some(snap) = OrderSnapshot::from_proto(account_id, o) {
+                    self.upsert_order(snap);
+                }
+            }
+            Exec::OrderCancelled | Exec::OrderExpired | Exec::OrderRejected | Exec::OrderFilled => {
+                if let Some(m) = self.orders.get_mut(&account_id) {
+                    m.remove(&o.order_id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Dry-run: the master's pending order filled, so simulated follower
+    /// copies fill too. Returns the resulting simulated positions.
+    pub fn fill_simulated_pending(&mut self, account_id: i64, master_position_id: i64) -> Vec<PositionSnapshot> {
+        let ids: Vec<i64> = self.pending_for(account_id, master_position_id).iter().filter(|o| o.order_id < 0).map(|o| o.order_id).collect();
+        let mut filled = Vec::new();
+        for id in ids {
+            let Some(o) = self.orders.get_mut(&account_id).and_then(|m| m.remove(&id)) else { continue };
+            self.simulated += 1;
+            let snap = PositionSnapshot {
+                account_id,
+                position_id: -self.simulated,
+                symbol_id: o.symbol_id,
+                side: o.side,
+                volume: o.volume,
+                entry: Some(o.price),
+                protection: o.protection.clone(),
+                label: o.label.clone(),
+            };
+            self.upsert(snap.clone());
+            filled.push(snap);
+        }
+        filled
     }
 
     /// Applies an execution event from a follower account.
@@ -136,7 +206,49 @@ impl FollowerBook {
                 }
                 None
             }
+            Action::PlacePending(p) => {
+                self.simulated += 1;
+                let id = -self.simulated;
+                self.upsert_order(pending_snapshot(p, id));
+                None
+            }
+            Action::ModifyPending(p) => {
+                if let Some(id) = p.order_id {
+                    self.upsert_order(pending_snapshot(p, id));
+                }
+                None
+            }
+            Action::CancelPending(c) => {
+                if let Some(m) = self.orders.get_mut(&c.account_id) {
+                    m.remove(&c.order_id);
+                }
+                None
+            }
         }
+    }
+}
+
+/// The order a placed/modified pending copy results in (for simulation).
+fn pending_snapshot(p: &PendingOrder, order_id: i64) -> OrderSnapshot {
+    OrderSnapshot {
+        account_id: p.account_id,
+        order_id,
+        position_id: None,
+        symbol_id: p.symbol_id,
+        side: p.side,
+        kind: p.kind,
+        volume: p.volume,
+        price: p.price,
+        slippage_points: p.slippage_points,
+        protection: Protection {
+            stop_loss: p.levels.stop_loss,
+            take_profit: p.levels.take_profit,
+            tp_levels: p.tp_levels.clone(),
+            break_even: p.break_even,
+            trailing: p.trailing,
+        },
+        expires_at_ms: p.expires_at_ms,
+        label: Some(p.label.clone()),
     }
 }
 
@@ -146,6 +258,8 @@ pub enum Request {
     NewOrder(Box<proto::ProtoOaNewOrderReq>),
     ClosePosition(proto::ProtoOaClosePositionReq),
     AmendPosition(proto::ProtoOaAmendPositionSltpReq),
+    AmendOrder(Box<proto::ProtoOaAmendOrderReq>),
+    CancelOrder(proto::ProtoOaCancelOrderReq),
 }
 
 pub fn to_request(action: &Action) -> Request {
@@ -153,7 +267,105 @@ pub fn to_request(action: &Action) -> Request {
         Action::Open(o) => Request::NewOrder(Box::new(new_order(o))),
         Action::Close(c) => Request::ClosePosition(close_position(c)),
         Action::Amend(a) => Request::AmendPosition(amend_position(a)),
+        Action::PlacePending(p) => Request::NewOrder(Box::new(new_pending(p))),
+        Action::ModifyPending(p) => Request::AmendOrder(Box::new(amend_pending(p))),
+        Action::CancelPending(c) => Request::CancelOrder(cancel_pending(c)),
     }
+}
+
+/// SL/TP fields for a pending order: exact prices (absolute mode) or
+/// distances from the entry, which anchor to the actual fill (relative mode).
+struct PendingProtection {
+    stop_loss: Option<f64>,
+    take_profit: Option<f64>,
+    relative_stop_loss: Option<i64>,
+    relative_take_profit: Option<i64>,
+    advanced: Vec<proto::ProtoOAv1AdvancedTakeProfit>,
+}
+
+fn pending_protection(p: &PendingOrder) -> PendingProtection {
+    match p.mode {
+        SlTpMode::Absolute => PendingProtection {
+            stop_loss: p.levels.stop_loss,
+            take_profit: p.levels.take_profit,
+            relative_stop_loss: None,
+            relative_take_profit: None,
+            advanced: protection::tp_levels_to_proto_absolute(&p.tp_levels),
+        },
+        SlTpMode::Relative => {
+            let rel = protection::relative_levels(p.side, p.price, p.levels);
+            PendingProtection {
+                // Levels on the wrong side of entry can't be relative; send them as prices.
+                stop_loss: rel.stop_loss.is_none().then_some(p.levels.stop_loss).flatten(),
+                take_profit: rel.take_profit.is_none().then_some(p.levels.take_profit).flatten(),
+                relative_stop_loss: rel.stop_loss,
+                relative_take_profit: rel.take_profit,
+                advanced: protection::tp_levels_to_proto_relative(&p.tp_levels, p.side, p.price),
+            }
+        }
+    }
+}
+
+fn new_pending(p: &PendingOrder) -> proto::ProtoOaNewOrderReq {
+    let prot = pending_protection(p);
+    let (limit_price, stop_price) = match p.kind {
+        PendingKind::Limit => (Some(p.price), None),
+        PendingKind::Stop | PendingKind::StopLimit => (None, Some(p.price)),
+    };
+    let time_in_force = match p.expires_at_ms {
+        Some(_) => proto::ProtoOaTimeInForce::GoodTillDate,
+        None => proto::ProtoOaTimeInForce::GoodTillCancel,
+    };
+    proto::ProtoOaNewOrderReq {
+        ctid_trader_account_id: p.account_id,
+        symbol_id: p.symbol_id,
+        order_type: p.kind.to_proto() as i32,
+        trade_side: p.side.to_proto(),
+        volume: p.volume,
+        limit_price,
+        stop_price,
+        slippage_in_points: (p.kind == PendingKind::StopLimit).then_some(p.slippage_points.unwrap_or(0) as i32),
+        time_in_force: Some(time_in_force as i32),
+        expiration_timestamp: p.expires_at_ms,
+        stop_loss: prot.stop_loss,
+        take_profit: prot.take_profit,
+        relative_stop_loss: prot.relative_stop_loss,
+        relative_take_profit: prot.relative_take_profit,
+        advanced_take_profit: prot.advanced,
+        break_even_protection: p.break_even.map(|b| b.to_proto()),
+        trailing_stop_loss: p.trailing.then_some(true),
+        label: Some(p.label.clone()),
+        ..Default::default()
+    }
+}
+
+fn amend_pending(p: &PendingOrder) -> proto::ProtoOaAmendOrderReq {
+    let prot = pending_protection(p);
+    let (limit_price, stop_price) = match p.kind {
+        PendingKind::Limit => (Some(p.price), None),
+        PendingKind::Stop | PendingKind::StopLimit => (None, Some(p.price)),
+    };
+    proto::ProtoOaAmendOrderReq {
+        ctid_trader_account_id: p.account_id,
+        order_id: p.order_id.unwrap_or_default(),
+        volume: Some(p.volume),
+        limit_price,
+        stop_price,
+        expiration_timestamp: p.expires_at_ms,
+        slippage_in_points: (p.kind == PendingKind::StopLimit).then_some(p.slippage_points.unwrap_or(0) as i32),
+        stop_loss: prot.stop_loss,
+        take_profit: prot.take_profit,
+        relative_stop_loss: prot.relative_stop_loss,
+        relative_take_profit: prot.relative_take_profit,
+        advanced_take_profit: prot.advanced,
+        break_even_protection: p.break_even.map(|b| b.to_proto()),
+        trailing_stop_loss: Some(p.trailing),
+        ..Default::default()
+    }
+}
+
+fn cancel_pending(c: &CancelPending) -> proto::ProtoOaCancelOrderReq {
+    proto::ProtoOaCancelOrderReq { ctid_trader_account_id: c.account_id, order_id: c.order_id, ..Default::default() }
 }
 
 fn new_order(o: &OpenOrder) -> proto::ProtoOaNewOrderReq {
@@ -209,6 +421,8 @@ pub async fn send(client: &Client, action: &Action) -> Result<()> {
         Request::NewOrder(r) => client.request::<_, proto::ProtoOaExecutionEvent>(*r).await.map(drop),
         Request::ClosePosition(r) => client.request::<_, proto::ProtoOaExecutionEvent>(r).await.map(drop),
         Request::AmendPosition(r) => client.request::<_, proto::ProtoOaExecutionEvent>(r).await.map(drop),
+        Request::AmendOrder(r) => client.request::<_, proto::ProtoOaExecutionEvent>(*r).await.map(drop),
+        Request::CancelOrder(r) => client.request::<_, proto::ProtoOaExecutionEvent>(r).await.map(drop),
     }
 }
 
@@ -304,6 +518,109 @@ mod tests {
 
         book.simulate(&Action::Close(CloseOrder { account_id: 2, position_id: id, master_position_id: 100, volume: 3_000_000, full: true }));
         assert!(book.linked(2, 100).is_empty());
+    }
+
+    fn pending(kind: PendingKind, mode: SlTpMode) -> PendingOrder {
+        PendingOrder {
+            account_id: 2,
+            master_position_id: 100,
+            order_id: None,
+            symbol_id: 1,
+            side: Side::Buy,
+            kind,
+            volume: 5_000_000,
+            price: 1.095,
+            slippage_points: Some(20),
+            mode,
+            levels: protection::Levels { stop_loss: Some(1.093), take_profit: Some(1.1) },
+            tp_levels: vec![TpLevel { price: 1.097, volume: 2_500_000 }],
+            break_even: None,
+            trailing: false,
+            expires_at_ms: Some(1_900_000_000_000),
+            label: copy_label(100),
+        }
+    }
+
+    #[test]
+    fn pending_orders_become_limit_stop_and_stop_limit_requests() {
+        let Request::NewOrder(r) = to_request(&Action::PlacePending(pending(PendingKind::Limit, SlTpMode::Absolute))) else { panic!() };
+        assert_eq!(r.order_type(), ProtoOaOrderType::Limit);
+        assert_eq!((r.limit_price, r.stop_price, r.slippage_in_points), (Some(1.095), None, None));
+        assert_eq!((r.stop_loss, r.take_profit), (Some(1.093), Some(1.1)));
+        assert_eq!(r.advanced_take_profit[0].take_profit, Some(1.097));
+        assert_eq!(r.time_in_force(), proto::ProtoOaTimeInForce::GoodTillDate);
+        assert_eq!(r.expiration_timestamp, Some(1_900_000_000_000));
+        assert_eq!(r.label.as_deref(), Some("cpy:100"));
+
+        // Relative mode: distances from the entry, anchored to the actual fill.
+        let Request::NewOrder(r) = to_request(&Action::PlacePending(pending(PendingKind::Stop, SlTpMode::Relative))) else { panic!() };
+        assert_eq!(r.order_type(), ProtoOaOrderType::Stop);
+        assert_eq!((r.limit_price, r.stop_price), (None, Some(1.095)));
+        assert_eq!((r.stop_loss, r.take_profit), (None, None));
+        assert_eq!((r.relative_stop_loss, r.relative_take_profit), (Some(200), Some(500)));
+        assert_eq!(r.advanced_take_profit[0].relative_take_profit, Some(200));
+
+        let mut gtc = pending(PendingKind::StopLimit, SlTpMode::Absolute);
+        gtc.expires_at_ms = None;
+        let Request::NewOrder(r) = to_request(&Action::PlacePending(gtc)) else { panic!() };
+        assert_eq!(r.order_type(), ProtoOaOrderType::StopLimit);
+        assert_eq!(r.slippage_in_points, Some(20));
+        assert_eq!(r.time_in_force(), proto::ProtoOaTimeInForce::GoodTillCancel);
+    }
+
+    #[test]
+    fn modify_and_cancel_pending_requests() {
+        let mut m = pending(PendingKind::Limit, SlTpMode::Absolute);
+        m.order_id = Some(555);
+        m.price = 1.094;
+        let Request::AmendOrder(r) = to_request(&Action::ModifyPending(m)) else { panic!() };
+        assert_eq!((r.order_id, r.limit_price, r.volume), (555, Some(1.094), Some(5_000_000)));
+        assert_eq!(
+            to_request(&Action::CancelPending(CancelPending { account_id: 2, order_id: 555, master_position_id: 100 })),
+            Request::CancelOrder(proto::ProtoOaCancelOrderReq { ctid_trader_account_id: 2, order_id: 555, ..Default::default() })
+        );
+    }
+
+    #[test]
+    fn simulated_pending_copies_fill_with_the_master() {
+        let mut book = FollowerBook::default();
+        book.simulate(&Action::PlacePending(pending(PendingKind::Limit, SlTpMode::Absolute)));
+        let copy = book.pending_for(2, 100)[0].clone();
+        assert!(copy.order_id < 0);
+        let mut moved = pending(PendingKind::Limit, SlTpMode::Absolute);
+        moved.order_id = Some(copy.order_id);
+        moved.price = 1.094;
+        book.simulate(&Action::ModifyPending(moved));
+        assert_eq!(book.pending_for(2, 100)[0].price, 1.094);
+
+        let filled = book.fill_simulated_pending(2, 100);
+        assert_eq!(filled.len(), 1);
+        assert_eq!((filled[0].entry, filled[0].volume), (Some(1.094), 5_000_000));
+        assert!(book.pending_for(2, 100).is_empty());
+        assert_eq!(book.linked(2, 100).len(), 1);
+
+        book.simulate(&Action::PlacePending(pending(PendingKind::Limit, SlTpMode::Absolute)));
+        let id = book.pending_for(2, 100)[0].order_id;
+        book.simulate(&Action::CancelPending(CancelPending { account_id: 2, order_id: id, master_position_id: 100 }));
+        assert!(book.pending_for(2, 100).is_empty());
+    }
+
+    #[test]
+    fn follower_pending_copies_are_tracked_from_events() {
+        use crate::engine::model::test_support::proto_limit;
+        let mut book = FollowerBook::default();
+        let mut o = proto_limit(555, 9000, 1.095);
+        o.trade_data.label = Some("cpy:100".into());
+        let ev = |exec: Exec, order: proto::ProtoOaOrder| proto::ProtoOaExecutionEvent { ctid_trader_account_id: 2, execution_type: exec as i32, order: Some(order), ..Default::default() };
+        book.apply_order(2, &ev(Exec::OrderAccepted, o.clone()));
+        assert_eq!(book.pending_for(2, 100).len(), 1);
+        let mut manual = proto_limit(556, 9001, 1.09);
+        manual.trade_data.label = None;
+        book.apply_order(2, &ev(Exec::OrderAccepted, manual));
+        assert_eq!(book.all_orders().count(), 1, "manual follower orders are not tracked");
+        o.order_status = proto::ProtoOaOrderStatus::OrderStatusFilled as i32;
+        book.apply_order(2, &ev(Exec::OrderFilled, o));
+        assert!(book.pending_for(2, 100).is_empty());
     }
 
     #[test]

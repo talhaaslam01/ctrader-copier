@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use super::model::{PositionSnapshot, Protection};
+use super::model::{OrderSnapshot, PositionSnapshot, Protection};
 use crate::proto::{self, ProtoOaExecutionType as Exec, ProtoOaOrderType, ProtoOaPositionStatus};
 
 /// What closed (part of) a master position.
@@ -151,6 +151,85 @@ fn is_trailing_move(prev: &Protection, next: &Protection) -> bool {
         && next.trailing
         && prev.stop_loss != next.stop_loss
         && Protection { stop_loss: None, ..prev.clone() } == Protection { stop_loss: None, ..next.clone() }
+}
+
+/// Why a master pending order stopped working without filling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderEnd {
+    Cancelled,
+    Expired,
+    Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum OrderChange {
+    Placed(OrderSnapshot),
+    /// `previous` is boxed to keep the enum small.
+    Amended { order: OrderSnapshot, previous: Box<OrderSnapshot> },
+    /// Cancelled, expired or rejected; `order` is the last snapshot.
+    Ended { order: OrderSnapshot, reason: OrderEnd },
+    /// Filled; the resulting position is reported by [`MasterBook`].
+    Filled(OrderSnapshot),
+}
+
+impl OrderChange {
+    pub fn order(&self) -> &OrderSnapshot {
+        match self {
+            OrderChange::Placed(o) | OrderChange::Filled(o) => o,
+            OrderChange::Amended { order, .. } | OrderChange::Ended { order, .. } => order,
+        }
+    }
+}
+
+/// The master's working pending orders as last seen.
+#[derive(Debug, Default)]
+pub struct MasterOrders {
+    orders: HashMap<i64, OrderSnapshot>,
+}
+
+impl MasterOrders {
+    pub fn seed(&mut self, orders: impl IntoIterator<Item = OrderSnapshot>) {
+        for o in orders {
+            self.orders.insert(o.order_id, o);
+        }
+    }
+
+    pub fn get(&self, order_id: i64) -> Option<&OrderSnapshot> {
+        self.orders.get(&order_id)
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = &OrderSnapshot> {
+        self.orders.values()
+    }
+
+    /// Applies a master execution event and returns pending-order changes.
+    pub fn apply(&mut self, account_id: i64, ev: &proto::ProtoOaExecutionEvent) -> Vec<OrderChange> {
+        let Some(o) = &ev.order else { return Vec::new() };
+        if o.closing_order == Some(true) || super::model::PendingKind::from_proto(o.order_type()).is_none() {
+            return Vec::new();
+        }
+        let id = o.order_id;
+        match ev.execution_type() {
+            Exec::OrderAccepted | Exec::OrderReplaced => {
+                let Some(snap) = OrderSnapshot::from_proto(account_id, o) else { return Vec::new() };
+                match self.orders.insert(id, snap.clone()) {
+                    None => vec![OrderChange::Placed(snap)],
+                    Some(prev) if prev != snap => vec![OrderChange::Amended { order: snap, previous: Box::new(prev) }],
+                    Some(_) => Vec::new(),
+                }
+            }
+            Exec::OrderCancelled | Exec::OrderExpired | Exec::OrderRejected => {
+                let reason = match ev.execution_type() {
+                    Exec::OrderExpired => OrderEnd::Expired,
+                    Exec::OrderRejected => OrderEnd::Rejected,
+                    _ => OrderEnd::Cancelled,
+                };
+                self.orders.remove(&id).map(|order| OrderChange::Ended { order, reason }).into_iter().collect()
+            }
+            Exec::OrderFilled => self.orders.remove(&id).map(OrderChange::Filled).into_iter().collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -339,6 +418,69 @@ mod tests {
         pos.stop_loss = Some(1.0985); // server trailed the stop
         assert!(book.apply(MASTER, &event(Exec::OrderReplaced, pos.clone())).is_empty());
         assert_eq!(book.get(100).unwrap().protection.stop_loss, Some(1.0985), "snapshot still updated");
+    }
+
+    fn order_event(exec: Exec, order: proto::ProtoOaOrder) -> proto::ProtoOaExecutionEvent {
+        proto::ProtoOaExecutionEvent { ctid_trader_account_id: MASTER, execution_type: exec as i32, order: Some(order), ..Default::default() }
+    }
+
+    #[test]
+    fn pending_order_lifecycle() {
+        use crate::engine::model::test_support::proto_limit;
+        let mut book = MasterOrders::default();
+        let o = proto_limit(7, 70, 1.095);
+        assert!(matches!(book.apply(MASTER, &order_event(Exec::OrderAccepted, o.clone())).as_slice(), [OrderChange::Placed(s)] if s.order_id == 7));
+        // Repeated accept with no change: nothing.
+        assert!(book.apply(MASTER, &order_event(Exec::OrderAccepted, o.clone())).is_empty());
+
+        let mut moved = o.clone();
+        moved.limit_price = Some(1.094);
+        moved.stop_loss = Some(1.092);
+        match book.apply(MASTER, &order_event(Exec::OrderReplaced, moved.clone())).as_slice() {
+            [OrderChange::Amended { order, previous }] => {
+                assert_eq!((order.price, previous.price), (1.094, 1.095));
+                assert_eq!(order.protection.stop_loss, Some(1.092));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let mut cancelled = moved.clone();
+        cancelled.order_status = proto::ProtoOaOrderStatus::OrderStatusCancelled as i32;
+        assert!(matches!(
+            book.apply(MASTER, &order_event(Exec::OrderCancelled, cancelled)).as_slice(),
+            [OrderChange::Ended { reason: OrderEnd::Cancelled, .. }]
+        ));
+        assert!(book.get(7).is_none());
+    }
+
+    #[test]
+    fn pending_order_expiry_rejection_and_fill() {
+        use crate::engine::model::test_support::proto_limit;
+        let mut book = MasterOrders::default();
+        for (id, exec, expected) in [(1, Exec::OrderExpired, Some(OrderEnd::Expired)), (2, Exec::OrderRejected, Some(OrderEnd::Rejected)), (3, Exec::OrderFilled, None)] {
+            book.apply(MASTER, &order_event(Exec::OrderAccepted, proto_limit(id, id * 10, 1.1)));
+            let mut done = proto_limit(id, id * 10, 1.1);
+            done.order_status = proto::ProtoOaOrderStatus::OrderStatusFilled as i32;
+            let changes = book.apply(MASTER, &order_event(exec, done));
+            match (expected, changes.as_slice()) {
+                (Some(r), [OrderChange::Ended { reason, .. }]) => assert_eq!(*reason, r),
+                (None, [OrderChange::Filled(o)]) => assert_eq!(o.order_id, 3),
+                (_, other) => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(book.all().count(), 0);
+    }
+
+    #[test]
+    fn market_and_closing_orders_are_not_pending() {
+        use crate::engine::model::test_support::proto_limit;
+        let mut book = MasterOrders::default();
+        let mut market = proto_limit(1, 10, 1.1);
+        market.order_type = proto::ProtoOaOrderType::Market as i32;
+        assert!(book.apply(MASTER, &order_event(Exec::OrderAccepted, market)).is_empty());
+        let mut sltp = proto_limit(2, 20, 1.1);
+        sltp.order_type = proto::ProtoOaOrderType::StopLossTakeProfit as i32;
+        assert!(book.apply(MASTER, &order_event(Exec::OrderAccepted, sltp)).is_empty());
     }
 
     #[test]

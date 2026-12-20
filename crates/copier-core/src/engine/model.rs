@@ -2,7 +2,8 @@
 
 use crate::copy::protection::{self, TpLevel};
 use crate::copy::{Side, SymbolSpec};
-use crate::proto::{self, ProtoOaPositionStatus};
+use crate::copy::from_relative_units;
+use crate::proto::{self, ProtoOaOrderStatus, ProtoOaOrderType, ProtoOaPositionStatus};
 
 /// Prefix of the label put on follower orders; the rest is the master position id.
 /// Lets the engine re-link follower positions after a restart.
@@ -113,10 +114,124 @@ impl PositionSnapshot {
     }
 }
 
+/// Kind of pending order the copier handles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PendingKind {
+    Limit,
+    Stop,
+    StopLimit,
+}
+
+impl PendingKind {
+    pub fn from_proto(t: ProtoOaOrderType) -> Option<Self> {
+        match t {
+            ProtoOaOrderType::Limit => Some(PendingKind::Limit),
+            ProtoOaOrderType::Stop => Some(PendingKind::Stop),
+            ProtoOaOrderType::StopLimit => Some(PendingKind::StopLimit),
+            _ => None,
+        }
+    }
+
+    pub fn to_proto(self) -> ProtoOaOrderType {
+        match self {
+            PendingKind::Limit => ProtoOaOrderType::Limit,
+            PendingKind::Stop => ProtoOaOrderType::Stop,
+            PendingKind::StopLimit => ProtoOaOrderType::StopLimit,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PendingKind::Limit => "LIMIT",
+            PendingKind::Stop => "STOP",
+            PendingKind::StopLimit => "STOP LIMIT",
+        }
+    }
+}
+
+/// A working (unfilled) limit/stop/stop-limit order on any account.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderSnapshot {
+    pub account_id: i64,
+    pub order_id: i64,
+    /// Placeholder position the order fills into; copies are labelled with it.
+    pub position_id: Option<i64>,
+    pub symbol_id: i64,
+    pub side: Side,
+    pub kind: PendingKind,
+    pub volume: i64,
+    /// Limit price (limit orders) or stop price (stop / stop-limit).
+    pub price: f64,
+    /// Stop-limit range in points.
+    pub slippage_points: Option<i64>,
+    /// SL/TP as absolute prices (relative ones are resolved against `price`).
+    pub protection: Protection,
+    pub expires_at_ms: Option<i64>,
+    pub label: Option<String>,
+}
+
+impl OrderSnapshot {
+    /// Builds a snapshot from a working pending order; `None` for market,
+    /// closing or protection orders and for orders no longer working.
+    pub fn from_proto(account_id: i64, o: &proto::ProtoOaOrder) -> Option<Self> {
+        if o.closing_order == Some(true) || o.order_status() != ProtoOaOrderStatus::OrderStatusAccepted {
+            return None;
+        }
+        let kind = PendingKind::from_proto(o.order_type())?;
+        let side = Side::from_proto(o.trade_data.trade_side)?;
+        let price = match kind {
+            PendingKind::Limit => o.limit_price?,
+            PendingKind::Stop | PendingKind::StopLimit => o.stop_price?,
+        };
+        let s = side.sign();
+        let stop_loss = o.stop_loss.or(o.relative_stop_loss.map(|r| price - s * from_relative_units(r)));
+        let take_profit = o.take_profit.or(o.relative_take_profit.map(|r| price + s * from_relative_units(r)));
+        Some(Self {
+            account_id,
+            order_id: o.order_id,
+            position_id: o.position_id,
+            symbol_id: o.trade_data.symbol_id,
+            side,
+            kind,
+            volume: o.trade_data.volume,
+            price,
+            slippage_points: o.slippage_in_points,
+            protection: Protection {
+                stop_loss,
+                take_profit,
+                tp_levels: protection::tp_levels_from_proto(&o.advanced_take_profit, side, Some(price)),
+                break_even: o.break_even_protection.as_ref().map(BreakEven::from_proto),
+                trailing: o.trailing_stop_loss.unwrap_or(false),
+            },
+            expires_at_ms: o.expiration_timestamp,
+            label: o.trade_data.label.clone().filter(|l| !l.is_empty()),
+        })
+    }
+
+    /// The master position this follower order copies, from its label.
+    pub fn copied_from(&self) -> Option<i64> {
+        self.label.as_deref().and_then(parse_copy_label)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
     use crate::proto::{ProtoOaPosition, ProtoOaTradeData};
+
+    /// A working BUY LIMIT order for 1 lot EURUSD at `price`, filling into position `pos`.
+    pub fn proto_limit(order_id: i64, pos: i64, price: f64) -> proto::ProtoOaOrder {
+        proto::ProtoOaOrder {
+            order_id,
+            trade_data: ProtoOaTradeData { symbol_id: 1, volume: 10_000_000, trade_side: Side::Buy.to_proto(), ..Default::default() },
+            order_type: ProtoOaOrderType::Limit as i32,
+            order_status: ProtoOaOrderStatus::OrderStatusAccepted as i32,
+            limit_price: Some(price),
+            position_id: Some(pos),
+            ..Default::default()
+        }
+    }
 
     pub fn proto_position(id: i64, side: Side, volume: i64, entry: f64) -> ProtoOaPosition {
         ProtoOaPosition {
@@ -160,6 +275,36 @@ mod tests {
         let mut p = proto_position(1, Side::Buy, 0, 1.1);
         p.position_status = ProtoOaPositionStatus::PositionStatusOpen as i32;
         assert!(PositionSnapshot::from_proto(9, &p).is_none());
+    }
+
+    #[test]
+    fn order_snapshot_resolves_relative_levels_and_ignores_non_pending() {
+        let mut o = proto_limit(7, 70, 1.09500);
+        o.relative_stop_loss = Some(200);
+        o.take_profit = Some(1.10000);
+        o.expiration_timestamp = Some(123);
+        let s = OrderSnapshot::from_proto(1, &o).unwrap();
+        assert_eq!((s.kind, s.price, s.position_id, s.expires_at_ms), (PendingKind::Limit, 1.095, Some(70), Some(123)));
+        assert!((s.protection.stop_loss.unwrap() - 1.093).abs() < 1e-9);
+        assert_eq!(s.protection.take_profit, Some(1.1));
+
+        let mut stop = proto_limit(8, 80, 0.0);
+        stop.order_type = ProtoOaOrderType::StopLimit as i32;
+        stop.limit_price = None;
+        stop.stop_price = Some(1.102);
+        stop.slippage_in_points = Some(20);
+        let s = OrderSnapshot::from_proto(1, &stop).unwrap();
+        assert_eq!((s.kind, s.price, s.slippage_points), (PendingKind::StopLimit, 1.102, Some(20)));
+
+        let mut market = proto_limit(9, 90, 1.1);
+        market.order_type = ProtoOaOrderType::Market as i32;
+        assert!(OrderSnapshot::from_proto(1, &market).is_none());
+        let mut filled = proto_limit(9, 90, 1.1);
+        filled.order_status = ProtoOaOrderStatus::OrderStatusFilled as i32;
+        assert!(OrderSnapshot::from_proto(1, &filled).is_none());
+        let mut closing = proto_limit(9, 90, 1.1);
+        closing.closing_order = Some(true);
+        assert!(OrderSnapshot::from_proto(1, &closing).is_none());
     }
 
     #[test]

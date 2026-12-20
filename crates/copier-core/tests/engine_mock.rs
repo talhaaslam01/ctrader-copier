@@ -364,3 +364,138 @@ async fn run_until_stops_on_signal_and_reports_connection_loss() {
         .unwrap();
     assert!(result.is_err());
 }
+
+fn limit_order(order_id: i64, pos: i64, price: f64, status: proto::ProtoOaOrderStatus, label: Option<&str>) -> proto::ProtoOaOrder {
+    proto::ProtoOaOrder {
+        order_id,
+        trade_data: proto::ProtoOaTradeData {
+            symbol_id: 1,
+            volume: LOT,
+            trade_side: proto::ProtoOaTradeSide::Buy as i32,
+            label: label.map(Into::into),
+            ..Default::default()
+        },
+        order_type: ProtoOaOrderType::Limit as i32,
+        order_status: status as i32,
+        limit_price: Some(price),
+        stop_loss: Some(price - 0.002),
+        take_profit: Some(price + 0.005),
+        position_id: Some(pos),
+        ..Default::default()
+    }
+}
+
+fn order_event(account: i64, exec: Exec, order: proto::ProtoOaOrder, pos: Option<proto::ProtoOaPosition>) -> ProtoMessage {
+    envelope(
+        &proto::ProtoOaExecutionEvent {
+            ctid_trader_account_id: account,
+            execution_type: exec as i32,
+            order: Some(order),
+            position: pos,
+            deal: Some(proto::ProtoOaDeal { execution_price: Some(1.095), execution_timestamp: 5_000, ..Default::default() }),
+            ..Default::default()
+        },
+        None,
+    )
+}
+
+use proto::ProtoOaOrderStatus as St;
+
+#[tokio::test]
+async fn dry_run_pending_order_lifecycle_sends_nothing() {
+    let (client, mut events, mut mock) = spawn_mock(HashMap::new(), false);
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::DryRun, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+
+    mock.push.send(order_event(MASTER, Exec::OrderAccepted, limit_order(7, 100, 1.095, St::OrderStatusAccepted, None), None)).unwrap();
+    mock.push.send(order_event(MASTER, Exec::OrderReplaced, limit_order(7, 100, 1.094, St::OrderStatusAccepted, None), None)).unwrap();
+    // The order fills: the order is reported filled and the position opens.
+    mock.push
+        .send(order_event(MASTER, Exec::OrderFilled, limit_order(7, 100, 1.094, St::OrderStatusFilled, None), Some(position(100, LOT, 1.094, Some(1.092), Some(1.099), None))))
+        .unwrap();
+    settle(&mut engine, &mut events).await;
+
+    let acts = actions(&drain(&mut out));
+    assert_eq!(acts.len(), 3, "{acts:?}");
+    assert!(acts.iter().all(|(m, _)| *m == Mode::DryRun));
+    assert!(acts[0].1.starts_with("PLACE LIMIT BUY 1.00 lots EURUSD @ 1.095"), "{}", acts[0].1);
+    assert!(acts[1].1.starts_with("MODIFY order sim#1 LIMIT BUY 1.00 lots EURUSD @ 1.094"), "{}", acts[1].1);
+    assert!(acts[2].1.starts_with("FILL pending copy as position sim#2"), "{}", acts[2].1);
+    assert!(!acts.iter().any(|(_, d)| d.starts_with("OPEN")), "no market copy for a filled pending order");
+    assert!(mock.trading.try_recv().is_err(), "dry-run must not send any trading request");
+    let snap = engine.snapshot();
+    assert!(snap.master_orders.is_empty() && snap.follower_orders.is_empty(), "filled orders are gone");
+    assert_eq!(snap.followers[0].copied_from, Some(100));
+}
+
+#[tokio::test]
+async fn snapshot_lists_pending_orders_and_their_copies() {
+    let (client, mut events, mock) = spawn_mock(HashMap::new(), false);
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::DryRun, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    mock.push.send(order_event(MASTER, Exec::OrderAccepted, limit_order(7, 100, 1.095, St::OrderStatusAccepted, None), None)).unwrap();
+    settle(&mut engine, &mut events).await;
+    let snap = engine.snapshot();
+    assert_eq!(snap.master_orders.len(), 1);
+    assert_eq!((snap.master_orders[0].order_id, snap.master_orders[0].position_id), (7, Some(100)));
+    assert_eq!(snap.follower_orders.len(), 1);
+    let copy = &snap.follower_orders[0];
+    assert!(copy.simulated);
+    assert_eq!((copy.login, copy.position_id, copy.lots, copy.price), (5_100_002, Some(100), 1.0, 1.095));
+    let json = serde_json::to_value(&snap).unwrap();
+    assert_eq!(json["masterOrders"][0]["kind"], "limit");
+}
+
+#[tokio::test]
+async fn live_pending_orders_are_placed_modified_and_cancelled() {
+    let (client, mut events, mut mock) = spawn_mock(HashMap::new(), false);
+    let mut settings = FollowerSettings::new(5_100_002);
+    settings.sl_tp_mode = SlTpMode::Absolute;
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::Live, &client, settings), out_tx).await.unwrap();
+
+    mock.push.send(order_event(MASTER, Exec::OrderAccepted, limit_order(7, 100, 1.095, St::OrderStatusAccepted, None), None)).unwrap();
+    settle(&mut engine, &mut events).await;
+    let req: proto::ProtoOaNewOrderReq = decode(&next_trading(&mut mock).await).unwrap();
+    assert_eq!((req.order_type(), req.limit_price, req.volume), (ProtoOaOrderType::Limit, Some(1.095), LOT));
+    assert_eq!((req.stop_loss, req.take_profit), (Some(1.093), Some(1.1)));
+    assert_eq!(req.label.as_deref(), Some("cpy:100"));
+
+    // The follower's order is accepted as #555.
+    mock.push.send(order_event(FOLLOWER, Exec::OrderAccepted, limit_order(555, 9000, 1.095, St::OrderStatusAccepted, Some("cpy:100")), None)).unwrap();
+    settle(&mut engine, &mut events).await;
+
+    mock.push.send(order_event(MASTER, Exec::OrderReplaced, limit_order(7, 100, 1.094, St::OrderStatusAccepted, None), None)).unwrap();
+    settle(&mut engine, &mut events).await;
+    let amend: proto::ProtoOaAmendOrderReq = decode(&next_trading(&mut mock).await).unwrap();
+    assert_eq!((amend.order_id, amend.limit_price, amend.stop_loss), (555, Some(1.094), Some(1.092)));
+
+    mock.push.send(order_event(MASTER, Exec::OrderCancelled, limit_order(7, 100, 1.094, St::OrderStatusCancelled, None), None)).unwrap();
+    settle(&mut engine, &mut events).await;
+    let cancel: proto::ProtoOaCancelOrderReq = decode(&next_trading(&mut mock).await).unwrap();
+    assert_eq!(cancel.order_id, 555);
+    assert!(mock.trading.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn live_master_fill_with_a_pending_copy_sends_no_market_order() {
+    let reconcile = HashMap::from([
+        (MASTER, vec![]),
+        (FOLLOWER, vec![]),
+    ]);
+    let (client, mut events, mut mock) = spawn_mock(reconcile, false);
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::Live, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+
+    mock.push.send(order_event(MASTER, Exec::OrderAccepted, limit_order(7, 100, 1.095, St::OrderStatusAccepted, None), None)).unwrap();
+    settle(&mut engine, &mut events).await;
+    let _place = next_trading(&mut mock).await;
+    mock.push.send(order_event(FOLLOWER, Exec::OrderAccepted, limit_order(555, 9000, 1.095, St::OrderStatusAccepted, Some("cpy:100")), None)).unwrap();
+    settle(&mut engine, &mut events).await;
+
+    mock.push
+        .send(order_event(MASTER, Exec::OrderFilled, limit_order(7, 100, 1.095, St::OrderStatusFilled, None), Some(position(100, LOT, 1.095, Some(1.093), Some(1.1), None))))
+        .unwrap();
+    settle(&mut engine, &mut events).await;
+    assert!(mock.trading.try_recv().is_err(), "the follower's own pending copy fills; no market order");
+}

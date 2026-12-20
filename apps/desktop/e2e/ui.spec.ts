@@ -21,6 +21,7 @@ test('every page renders without errors, in dark and light themes', async ({ pag
 
   await page.getByRole('link', { name: 'Positions' }).or(page.getByText('Positions', { exact: true })).first().click();
   await expect(page.getByTestId('master-position-1001')).toBeVisible();
+  await expect(page.getByTestId('master-order-7001')).toBeVisible();
   await shot(page, '03-positions-dark');
 
   await page.getByText('Activity', { exact: true }).first().click();

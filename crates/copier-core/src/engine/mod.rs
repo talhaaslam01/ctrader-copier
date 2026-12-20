@@ -25,9 +25,9 @@ use crate::error::{Error, Result};
 use crate::messages::ServerEvent;
 use crate::proto;
 use catalog::SymbolCatalog;
-use classify::{CloseCause, MasterBook, MasterChange, ProtectionCause};
+use classify::{CloseCause, MasterBook, MasterChange, MasterOrders, OrderChange, OrderEnd, ProtectionCause};
 use executor::{FollowerBook, FollowerUpdate};
-use model::{PositionSnapshot, Protection};
+use model::{OrderSnapshot, PositionSnapshot, Protection};
 use planner::{Action, FollowerView, NoticeKind, Plan};
 use settings::FollowerSettings;
 
@@ -101,13 +101,34 @@ pub struct TpLevelView {
     pub lots: f64,
 }
 
-/// Positions known to the engine.
+/// A working pending order as shown in the UI.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderView {
+    pub login: i64,
+    pub order_id: i64,
+    pub simulated: bool,
+    pub symbol: String,
+    pub side: Side,
+    pub kind: model::PendingKind,
+    pub lots: f64,
+    pub price: f64,
+    pub stop_loss: Option<f64>,
+    pub take_profit: Option<f64>,
+    pub expires_at_ms: Option<i64>,
+    /// Master: the position the order fills into. Follower: the master position it copies.
+    pub position_id: Option<i64>,
+}
+
+/// Positions and pending orders known to the engine.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineSnapshot {
     pub mode: Mode,
     pub master: Vec<PositionView>,
     pub followers: Vec<PositionView>,
+    pub master_orders: Vec<OrderView>,
+    pub follower_orders: Vec<OrderView>,
 }
 
 pub struct Engine {
@@ -117,6 +138,7 @@ pub struct Engine {
     followers: Vec<FollowerAccount>,
     clients: HashMap<i64, Client>,
     master: MasterBook,
+    orders: MasterOrders,
     book: FollowerBook,
     catalog: SymbolCatalog,
     /// Master fill time per position, for latency stats.
@@ -136,6 +158,7 @@ impl Engine {
             followers: setup.followers,
             clients: setup.clients,
             master: MasterBook::default(),
+            orders: MasterOrders::default(),
             book: FollowerBook::default(),
             catalog: SymbolCatalog::default(),
             master_fill_ms: HashMap::new(),
@@ -152,9 +175,11 @@ impl Engine {
         let master_client = engine.client(engine.master_id)?.clone();
         let rec = master_client.reconcile(engine.master_id).await?;
         let snaps: Vec<_> = rec.position.iter().filter_map(|p| PositionSnapshot::from_proto(engine.master_id, p)).collect();
-        let symbols: Vec<i64> = snaps.iter().map(|p| p.symbol_id).collect();
+        let orders: Vec<_> = rec.order.iter().filter_map(|o| OrderSnapshot::from_proto(engine.master_id, o)).collect();
+        let symbols: Vec<i64> = snaps.iter().map(|p| p.symbol_id).chain(orders.iter().map(|o| o.symbol_id)).collect();
         engine.catalog.ensure_specs(&master_client, engine.master_id, &symbols).await?;
         engine.master.seed(snaps);
+        engine.orders.seed(orders);
 
         let mut linked = 0;
         for f in engine.followers.clone() {
@@ -171,6 +196,18 @@ impl Engine {
                     engine.warn(format!(
                         "follower {} position #{} copies master #{mid}, which is no longer open (left untouched)",
                         f.login, snap.position_id
+                    ));
+                }
+            }
+            for order in rec.order.iter().filter_map(|o| OrderSnapshot::from_proto(f.account_id, o)) {
+                let Some(mid) = order.copied_from() else { continue };
+                if engine.orders.all().any(|m| m.position_id == Some(mid)) {
+                    symbols.push(order.symbol_id);
+                    engine.book.upsert_order(order);
+                } else {
+                    engine.warn(format!(
+                        "follower {} pending order #{} copies a master order that is no longer working (left untouched)",
+                        f.login, order.order_id
                     ));
                 }
             }
@@ -203,7 +240,29 @@ impl Engine {
         master.sort_by_key(|p| p.position_id);
         let mut followers: Vec<PositionView> = self.book.all().map(|p| self.position_view(p)).collect();
         followers.sort_by_key(|p| (p.login, p.position_id));
-        EngineSnapshot { mode: self.mode, master, followers }
+        let mut master_orders: Vec<OrderView> = self.orders.all().map(|o| self.order_view(o, o.position_id)).collect();
+        master_orders.sort_by_key(|o| o.order_id);
+        let mut follower_orders: Vec<OrderView> = self.book.all_orders().map(|o| self.order_view(o, o.copied_from())).collect();
+        follower_orders.sort_by_key(|o| (o.login, o.order_id));
+        EngineSnapshot { mode: self.mode, master, followers, master_orders, follower_orders }
+    }
+
+    fn order_view(&self, o: &OrderSnapshot, position_id: Option<i64>) -> OrderView {
+        let lots = self.catalog.spec(o.account_id, o.symbol_id).map_or(o.volume as f64 / 100.0, |s| s.volume_to_lots(o.volume));
+        OrderView {
+            login: self.login(o.account_id),
+            order_id: o.order_id,
+            simulated: o.order_id < 0,
+            symbol: self.symbol_label(o.account_id, o.symbol_id),
+            side: o.side,
+            kind: o.kind,
+            lots,
+            price: o.price,
+            stop_loss: o.protection.stop_loss,
+            take_profit: o.protection.take_profit,
+            expires_at_ms: o.expires_at_ms,
+            position_id,
+        }
     }
 
     fn position_view(&self, p: &PositionSnapshot) -> PositionView {
@@ -274,6 +333,13 @@ impl Engine {
         if let Some(pos) = &e.position {
             self.ensure_spec(self.master_id, pos.trade_data.symbol_id).await;
         }
+        if let Some(order) = &e.order {
+            self.ensure_spec(self.master_id, order.trade_data.symbol_id).await;
+        }
+        // Pending-order changes first, so a fill sees the follower copies before they are gone.
+        for change in self.orders.apply(self.master_id, e) {
+            self.on_order_change(change).await;
+        }
         for change in self.master.apply(self.master_id, e) {
             self.on_master_change(change).await;
         }
@@ -288,42 +354,85 @@ impl Engine {
             self.master_fill_ms.insert(pos.position_id, *t);
         }
 
-        let name = self.catalog.name(self.master_id, pos.symbol_id).map(str::to_owned);
-        if let Some(name) = &name {
-            for account in self.followers.iter().map(|f| f.account_id).collect::<Vec<_>>() {
-                if let Some(symbol) = self.catalog.id_by_name(account, name) {
-                    self.ensure_spec(account, symbol).await;
-                }
-            }
-        }
-
+        self.ensure_follower_specs(pos.symbol_id).await;
         let plan = {
-            let views: Vec<FollowerView<'_>> = self
-                .followers
-                .iter()
-                .map(|f| FollowerView {
-                    account_id: f.account_id,
-                    settings: &f.settings,
-                    master_spec: self.catalog.spec(self.master_id, pos.symbol_id),
-                    symbol_name: name.as_deref(),
-                    spec: name
-                        .as_deref()
-                        .and_then(|n| self.catalog.id_by_name(f.account_id, n))
-                        .and_then(|id| self.catalog.spec(f.account_id, id)),
-                    linked: self.book.linked(f.account_id, pos.position_id),
-                })
-                .collect();
+            let views = self.follower_views(pos.symbol_id, pos.position_id);
             planner::plan(&change, &views)
         };
         self.execute(plan).await;
+
+        // Dry-run: a filled master pending order fills the simulated follower copies too.
+        if self.mode == Mode::DryRun
+            && let MasterChange::Opened { .. } = change
+        {
+            for account in self.followers.iter().map(|f| f.account_id).collect::<Vec<_>>() {
+                for filled in self.book.fill_simulated_pending(account, pos.position_id) {
+                    let lots = self.lots(account, filled.symbol_id, filled.volume);
+                    self.emit(EngineEvent::Action {
+                        mode: Mode::DryRun,
+                        login: self.login(account),
+                        description: format!(
+                            "FILL pending copy as position {} ({lots}, copy of master #{})",
+                            position_label(filled.position_id),
+                            pos.position_id
+                        ),
+                    });
+                }
+            }
+        }
 
         if let MasterChange::Closed { .. } = change {
             self.master_fill_ms.remove(&pos.position_id);
         }
     }
 
+    async fn on_order_change(&mut self, change: OrderChange) {
+        let order = change.order().clone();
+        let description = self.describe_order_change(&change);
+        self.emit(EngineEvent::MasterChange { description });
+        let Some(mid) = order.position_id else {
+            let plan = planner::plan_order(&change, &self.follower_views(order.symbol_id, -1));
+            self.execute(plan).await;
+            return;
+        };
+        self.ensure_follower_specs(order.symbol_id).await;
+        let plan = {
+            let views = self.follower_views(order.symbol_id, mid);
+            planner::plan_order(&change, &views)
+        };
+        self.execute(plan).await;
+    }
+
+    /// Loads each follower's spec for the master's symbol (matched by name).
+    async fn ensure_follower_specs(&mut self, master_symbol_id: i64) {
+        let Some(name) = self.catalog.name(self.master_id, master_symbol_id).map(str::to_owned) else { return };
+        for account in self.followers.iter().map(|f| f.account_id).collect::<Vec<_>>() {
+            if let Some(symbol) = self.catalog.id_by_name(account, &name) {
+                self.ensure_spec(account, symbol).await;
+            }
+        }
+    }
+
+    /// What the planner needs to know about every follower for one master position/order.
+    fn follower_views(&self, master_symbol_id: i64, master_position_id: i64) -> Vec<FollowerView<'_>> {
+        let name = self.catalog.name(self.master_id, master_symbol_id);
+        self.followers
+            .iter()
+            .map(|f| FollowerView {
+                account_id: f.account_id,
+                settings: &f.settings,
+                master_spec: self.catalog.spec(self.master_id, master_symbol_id),
+                symbol_name: name,
+                spec: name.and_then(|n| self.catalog.id_by_name(f.account_id, n)).and_then(|id| self.catalog.spec(f.account_id, id)),
+                linked: self.book.linked(f.account_id, master_position_id),
+                pending: self.book.pending_for(f.account_id, master_position_id),
+            })
+            .collect()
+    }
+
     async fn on_follower(&mut self, e: &proto::ProtoOaExecutionEvent) -> Result<()> {
         let account = e.ctid_trader_account_id;
+        self.book.apply_order(account, e);
         match self.book.apply(account, e) {
             FollowerUpdate::Filled { position, deal_time_ms, .. } => {
                 let mid = position.copied_from().unwrap_or_default();
@@ -557,6 +666,57 @@ impl Engine {
                 position_label(a.position_id),
                 a.master_position_id,
             ),
+            Action::PlacePending(p) | Action::ModifyPending(p) => {
+                let verb = if p.order_id.is_some() { "MODIFY" } else { "PLACE" };
+                let target = p.order_id.map(|id| format!(" order {}", position_label(id))).unwrap_or_default();
+                format!(
+                    "{verb}{target} {} {} {} {} @ {}{}{} (copy of master #{})",
+                    p.kind.label(),
+                    side(p.side),
+                    self.lots(p.account_id, p.symbol_id, p.volume),
+                    self.symbol_label(p.account_id, p.symbol_id),
+                    p.price,
+                    protection_summary(&Protection {
+                        stop_loss: p.levels.stop_loss,
+                        take_profit: p.levels.take_profit,
+                        tp_levels: p.tp_levels.clone(),
+                        break_even: p.break_even,
+                        trailing: p.trailing,
+                    }),
+                    if p.mode == crate::copy::SlTpMode::Relative { " (relative)" } else { "" },
+                    p.master_position_id,
+                )
+            }
+            Action::CancelPending(c) => {
+                format!("CANCEL pending order {} (copy of master #{})", position_label(c.order_id), c.master_position_id)
+            }
+        }
+    }
+
+    fn describe_order_change(&self, change: &OrderChange) -> String {
+        let o = change.order();
+        let sym = self.symbol_label(o.account_id, o.symbol_id);
+        let what = format!("{} {} {} {sym} @ {}", o.kind.label(), side(o.side), self.lots(o.account_id, o.symbol_id, o.volume), o.price);
+        match change {
+            OrderChange::Placed(_) => format!("master placed {what} (order #{}){}", o.order_id, protection_summary(&o.protection)),
+            OrderChange::Amended { previous, .. } => format!(
+                "master modified order #{}: was {} @ {}{} → now {what}{}",
+                o.order_id,
+                self.lots(o.account_id, o.symbol_id, previous.volume),
+                previous.price,
+                protection_summary(&previous.protection),
+                protection_summary(&o.protection),
+            ),
+            OrderChange::Ended { reason, .. } => format!(
+                "master order #{} {} ({what})",
+                o.order_id,
+                match reason {
+                    OrderEnd::Cancelled => "cancelled",
+                    OrderEnd::Expired => "expired",
+                    OrderEnd::Rejected => "rejected",
+                }
+            ),
+            OrderChange::Filled(_) => format!("master order #{} filled ({what})", o.order_id),
         }
     }
 }
