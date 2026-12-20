@@ -1,6 +1,6 @@
 //! Pure decision logic: master change + follower state → follower actions.
 
-use super::classify::{CloseCause, MasterChange, OrderChange, ProtectionCause};
+use super::classify::{CloseCause, MasterChange, MissedTrade, OrderChange, ProtectionCause};
 use super::model::{BreakEven, OrderSnapshot, PendingKind, PositionSnapshot, Protection, copy_label};
 use super::settings::FollowerSettings;
 use crate::copy::protection::{self, Levels, RelativeLevels, TpLevel};
@@ -165,11 +165,16 @@ pub fn plan(change: &MasterChange, followers: &[FollowerView<'_>]) -> Plan {
     let mut plan = Plan::default();
     for f in followers.iter().filter(|f| f.settings.enabled) {
         match change {
-            MasterChange::Opened { position, fill_price, .. } => {
+            MasterChange::Opened { position, fill_price, missed, .. } => {
                 if !f.pending.is_empty() || !f.linked.is_empty() {
                     // A filled master pending order: the follower's own pending copy
                     // fills (or already filled) by itself, so no market copy.
                     plan.notice(f, position.position_id, NoticeKind::Info, "master pending order filled; the follower's pending copy fills on its own");
+                    continue;
+                }
+                if let Some(m) = missed
+                    && !missed_trade_allowed(&mut plan, f, position, m)
+                {
                     continue;
                 }
                 plan_open(&mut plan, f, position, position.volume, *fill_price);
@@ -178,6 +183,9 @@ pub fn plan(change: &MasterChange, followers: &[FollowerView<'_>]) -> Plan {
             // the same master position; closes and amendments cover all of them.
             MasterChange::Increased { position, added, fill_price } => {
                 plan_open(&mut plan, f, position, *added, *fill_price);
+            }
+            MasterChange::Reduced { position, cause: CloseCause::Offline, .. } => {
+                plan_offline_reduce(&mut plan, f, position);
             }
             MasterChange::Reduced { position, closed, before, cause } => {
                 plan_reduce(&mut plan, f, position.position_id, *closed, *before, *cause);
@@ -383,6 +391,69 @@ fn plan_open(plan: &mut Plan, f: &FollowerView<'_>, master: &PositionSnapshot, m
     }));
 }
 
+/// A trade the master opened while the copier was offline is copied only if
+/// the price is still within the follower's `missed_trade_max_pips`.
+fn missed_trade_allowed(plan: &mut Plan, f: &FollowerView<'_>, master: &PositionSnapshot, missed: &MissedTrade) -> bool {
+    let mid = master.position_id;
+    let Some(limit) = f.settings.missed_trade_max_pips else { return true };
+    let (Some(spec), Some(entry)) = (f.master_spec, master.entry) else {
+        plan.notice(f, mid, NoticeKind::Skipped, "opened while the copier was offline; entry price unknown");
+        return false;
+    };
+    match missed.current_price {
+        Some(price) if protection::within_pips(price, entry, limit, spec) => true,
+        Some(price) => {
+            plan.notice(
+                f,
+                mid,
+                NoticeKind::Skipped,
+                format!(
+                    "opened while the copier was offline; the price moved {:.1} pips from the master's entry (limit {limit})",
+                    spec.to_pips((price - entry).abs())
+                ),
+            );
+            false
+        }
+        None => {
+            plan.notice(f, mid, NoticeKind::Skipped, "opened while the copier was offline; current price unavailable (market closed?)");
+            false
+        }
+    }
+}
+
+/// After a reconnect: bring follower copies down to the master's current
+/// size (× multiplier). Targets, not percentages, so a follower whose own TP
+/// level already fired offline is not closed twice.
+fn plan_offline_reduce(plan: &mut Plan, f: &FollowerView<'_>, master: &PositionSnapshot) {
+    let mid = master.position_id;
+    let (Some(mspec), Some(spec)) = (f.master_spec, f.spec) else { return };
+    if f.linked.is_empty() {
+        return;
+    }
+    let target = match volume::follower_volume(master.volume, mspec, spec, &f.settings.volume_rules()) {
+        VolumeDecision::Copy { volume, .. } => volume,
+        VolumeDecision::Skip(_) => 0,
+    };
+    let held: i64 = f.linked.iter().map(|l| l.volume).sum();
+    let mut excess = held - target;
+    if excess < spec.min_volume {
+        return;
+    }
+    for l in f.linked.iter().rev() {
+        if excess <= 0 {
+            break;
+        }
+        let close = spec.floor_to_step(excess.min(l.volume) as f64);
+        let full = close >= l.volume || l.volume - close < spec.min_volume;
+        let volume = if full { l.volume } else { close };
+        if volume < spec.min_volume && !full {
+            continue;
+        }
+        plan.actions.push(Action::Close(CloseOrder { account_id: f.account_id, position_id: l.position_id, master_position_id: mid, volume, full }));
+        excess -= volume;
+    }
+}
+
 fn plan_reduce(plan: &mut Plan, f: &FollowerView<'_>, mid: i64, closed: i64, before: i64, cause: CloseCause) {
     let Some(spec) = f.spec else {
         if !f.linked.is_empty() {
@@ -516,7 +587,7 @@ mod tests {
     }
 
     fn opened(position: PositionSnapshot, fill: f64) -> MasterChange {
-        MasterChange::Opened { position, fill_price: Some(fill), fill_time_ms: Some(1) }
+        MasterChange::Opened { position, fill_price: Some(fill), fill_time_ms: Some(1), missed: None }
     }
 
     fn only_open(plan: &Plan) -> &OpenOrder {
@@ -893,6 +964,49 @@ mod tests {
         let filled_copy = follower_pos(LOT, 1.095, Protection::default());
         let p = plan(&opened(master(), 1.095), &[view(&s, &spec, vec![&filled_copy])]);
         assert!(p.actions.is_empty());
+    }
+
+    fn missed(price: Option<f64>) -> MasterChange {
+        MasterChange::Opened { position: master(), fill_price: None, fill_time_ms: None, missed: Some(MissedTrade { current_price: price }) }
+    }
+
+    #[test]
+    fn missed_trades_are_copied_only_near_the_master_entry() {
+        let spec = eurusd();
+        let s = FollowerSettings::new(7); // missed_trade_max_pips = 3
+        // 2 pips away → copied at the master's entry as base price.
+        let p = plan(&missed(Some(1.10020)), &[view(&s, &spec, vec![])]);
+        assert_eq!(only_open(&p).base_price, 1.1);
+        // 5 pips away → skipped with the distance.
+        let p = plan(&missed(Some(1.10050)), &[view(&s, &spec, vec![])]);
+        assert!(p.actions.is_empty());
+        assert!(p.notices[0].message.contains("5.0 pips"), "{:?}", p.notices);
+        // Market closed → skipped.
+        let p = plan(&missed(None), &[view(&s, &spec, vec![])]);
+        assert!(p.notices[0].message.contains("unavailable"));
+        // No limit configured → always copied.
+        let mut any = FollowerSettings::new(7);
+        any.missed_trade_max_pips = None;
+        assert_eq!(plan(&missed(None), &[view(&any, &spec, vec![])]).actions.len(), 1);
+    }
+
+    #[test]
+    fn offline_reduction_targets_the_master_size_instead_of_a_percentage() {
+        let spec = eurusd();
+        let s = FollowerSettings::new(7); // ×1
+        let mut m = master();
+        m.volume = LOT / 2; // master went 1.00 → 0.50 while offline
+        let change = MasterChange::Reduced { position: m.clone(), closed: LOT / 2, before: LOT, cause: CloseCause::Offline };
+
+        // Follower still holds 1.00 → close 0.50.
+        let f = follower_pos(LOT, 1.1, Protection::default());
+        assert_eq!(
+            plan(&change, &[view(&s, &spec, vec![&f])]).actions,
+            vec![Action::Close(CloseOrder { account_id: F, position_id: 555, master_position_id: 100, volume: LOT / 2, full: false })]
+        );
+        // Follower's own TP level already took it to 0.50 → nothing (no double close).
+        let f = follower_pos(LOT / 2, 1.1, Protection::default());
+        assert!(plan(&change, &[view(&s, &spec, vec![&f])]).actions.is_empty());
     }
 
     #[test]

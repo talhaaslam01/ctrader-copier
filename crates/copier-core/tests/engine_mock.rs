@@ -19,9 +19,19 @@ const MASTER: i64 = 1;
 const FOLLOWER: i64 = 2;
 const LOT: i64 = 10_000_000;
 
+/// Account state the mock reports; tests change it to simulate offline activity.
+#[derive(Default)]
+struct MockState {
+    positions: HashMap<i64, Vec<proto::ProtoOaPosition>>,
+    orders: HashMap<i64, Vec<proto::ProtoOaOrder>>,
+    /// Latest tick price returned by the tick-data request.
+    price: Option<f64>,
+}
+
 struct Mock {
     push: mpsc::UnboundedSender<ProtoMessage>,
     trading: mpsc::UnboundedReceiver<ProtoMessage>,
+    state: std::sync::Arc<std::sync::Mutex<MockState>>,
 }
 
 fn eurusd() -> proto::ProtoOaSymbol {
@@ -45,6 +55,8 @@ fn spawn_mock(reconcile: HashMap<i64, Vec<proto::ProtoOaPosition>>, reject_order
     let mut server = Framed::new(server_io, OpenApiCodec::default());
     let (push_tx, mut push_rx) = mpsc::unbounded_channel::<ProtoMessage>();
     let (trading_tx, trading_rx) = mpsc::unbounded_channel();
+    let state = std::sync::Arc::new(std::sync::Mutex::new(MockState { positions: reconcile, ..Default::default() }));
+    let shared = state.clone();
 
     tokio::spawn(async move {
         loop {
@@ -70,9 +82,20 @@ fn spawn_mock(reconcile: HashMap<i64, Vec<proto::ProtoOaPosition>>, reject_order
                 envelope(&proto::ProtoOaSymbolByIdRes { ctid_trader_account_id: r.ctid_trader_account_id, symbol: vec![eurusd()], ..Default::default() }, None)
             } else if pt == proto::ProtoOaReconcileReq::PAYLOAD_TYPE {
                 let r: proto::ProtoOaReconcileReq = decode(&req).unwrap();
+                let st = shared.lock().unwrap();
                 envelope(&proto::ProtoOaReconcileRes {
                     ctid_trader_account_id: r.ctid_trader_account_id,
-                    position: reconcile.get(&r.ctid_trader_account_id).cloned().unwrap_or_default(),
+                    position: st.positions.get(&r.ctid_trader_account_id).cloned().unwrap_or_default(),
+                    order: st.orders.get(&r.ctid_trader_account_id).cloned().unwrap_or_default(),
+                    ..Default::default()
+                }, None)
+            } else if pt == proto::ProtoOaGetTickDataReq::PAYLOAD_TYPE {
+                let r: proto::ProtoOaGetTickDataReq = decode(&req).unwrap();
+                let price = shared.lock().unwrap().price;
+                envelope(&proto::ProtoOaGetTickDataRes {
+                    ctid_trader_account_id: r.ctid_trader_account_id,
+                    tick_data: price.map(|p| proto::ProtoOaTickData { timestamp: 1, tick: (p * 100_000.0).round() as i64 }).into_iter().collect(),
+                    has_more: false,
                     ..Default::default()
                 }, None)
             } else if [
@@ -107,7 +130,7 @@ fn spawn_mock(reconcile: HashMap<i64, Vec<proto::ProtoOaPosition>>, reject_order
             server.send(reply(response)).await.unwrap();
         }
     });
-    (client, events, Mock { push: push_tx, trading: trading_rx })
+    (client, events, Mock { push: push_tx, trading: trading_rx, state })
 }
 
 fn position(id: i64, volume: i64, entry: f64, sl: Option<f64>, tp: Option<f64>, label: Option<&str>) -> proto::ProtoOaPosition {
@@ -498,4 +521,78 @@ async fn live_master_fill_with_a_pending_copy_sends_no_market_order() {
         .unwrap();
     settle(&mut engine, &mut events).await;
     assert!(mock.trading.try_recv().is_err(), "the follower's own pending copy fills; no market order");
+}
+
+
+#[tokio::test]
+async fn resync_after_reconnect_handles_offline_activity_in_dry_run() {
+    // Before going offline: master holds #100 and #200, the follower copies #100 (real copy #900).
+    let reconcile = HashMap::from([
+        (MASTER, vec![position(100, LOT, 1.1, Some(1.098), None, None), position(200, LOT, 1.2, None, None, None)]),
+        (FOLLOWER, vec![position(900, LOT, 1.1, Some(1.098), None, Some("cpy:100"))]),
+    ]);
+    let (client, _events, mut mock) = spawn_mock(reconcile, false);
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::DryRun, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    drain(&mut out);
+
+    // While offline: #100 closed, #200 halved, #300 opened 2 pips from the current price, #400 opened 8 pips away.
+    {
+        let mut st = mock.state.lock().unwrap();
+        st.positions.insert(MASTER, vec![
+            position(200, LOT / 2, 1.2, None, None, None),
+            position(300, LOT, 1.30000, Some(1.298), None, None),
+            position(400, LOT, 1.30060, None, None, None),
+        ]);
+        st.price = Some(1.30020);
+    }
+    engine.resync().await.unwrap();
+    let evs = drain(&mut out);
+    let acts = actions(&evs);
+    assert!(acts.iter().all(|(m, _)| *m == Mode::DryRun));
+    assert!(acts.iter().any(|(_, d)| d.starts_with("CLOSE 1.00 lots of position #900")), "copy of the closed #100 is closed: {acts:?}");
+    assert!(acts.iter().any(|(_, d)| d.starts_with("OPEN BUY 1.00 lots EURUSD (copy of master #300)")), "missed #300 is within 3 pips: {acts:?}");
+    assert!(!acts.iter().any(|(_, d)| d.contains("master #400")), "missed #400 moved too far: {acts:?}");
+    assert!(evs.iter().any(|e| matches!(e, EngineEvent::Notice { message, .. } if message.contains("master #400") && message.contains("4.0 pips"))), "{evs:?}");
+    assert!(mock.trading.try_recv().is_err(), "dry-run sends nothing");
+}
+
+#[tokio::test]
+async fn live_resync_closes_orphans_and_trims_offline_reductions() {
+    let reconcile = HashMap::from([
+        (MASTER, vec![position(100, LOT, 1.1, None, None, None)]),
+        (FOLLOWER, vec![position(900, LOT, 1.1, None, None, Some("cpy:100")), position(901, LOT, 1.2, None, None, Some("cpy:777"))]),
+    ]);
+    let (client, _events, mut mock) = spawn_mock(reconcile, false);
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::Live, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    // At startup the orphan copy #901 (its master #777 is gone) is closed.
+    let close: proto::ProtoOaClosePositionReq = decode(&next_trading(&mut mock).await).unwrap();
+    assert_eq!((close.position_id, close.volume), (901, LOT));
+    mock.state.lock().unwrap().positions.insert(FOLLOWER, vec![position(900, LOT, 1.1, None, None, Some("cpy:100"))]);
+
+    // Offline: master #100 went 1.00 → 0.30 lots.
+    mock.state.lock().unwrap().positions.insert(MASTER, vec![position(100, 3_000_000, 1.1, None, None, None)]);
+    engine.resync().await.unwrap();
+    let close: proto::ProtoOaClosePositionReq = decode(&next_trading(&mut mock).await).unwrap();
+    assert_eq!((close.position_id, close.volume), (900, 7_000_000), "trimmed to the master's size");
+    assert!(mock.trading.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn resync_cancels_copies_of_master_orders_that_vanished_offline() {
+    let reconcile = HashMap::new();
+    let (client, mut events, mut mock) = spawn_mock(reconcile, false);
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::Live, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    mock.push.send(order_event(MASTER, Exec::OrderAccepted, limit_order(7, 100, 1.095, St::OrderStatusAccepted, None), None)).unwrap();
+    settle(&mut engine, &mut events).await;
+    let _place = next_trading(&mut mock).await;
+    // The follower copy exists on the server as #555.
+    mock.state.lock().unwrap().orders.insert(FOLLOWER, vec![limit_order(555, 9000, 1.095, St::OrderStatusAccepted, Some("cpy:100"))]);
+    // Offline the master cancelled order #7 (reconcile no longer has it).
+    engine.resync().await.unwrap();
+    let cancel: proto::ProtoOaCancelOrderReq = decode(&next_trading(&mut mock).await).unwrap();
+    assert_eq!(cancel.order_id, 555);
+    assert!(mock.trading.try_recv().is_err());
 }

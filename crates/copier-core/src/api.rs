@@ -102,6 +102,25 @@ impl Client {
         Ok(res.asset.into_iter().find(|a| a.asset_id == asset_id).map(|a| a.display_name.unwrap_or(a.name)))
     }
 
+    /// The latest bid (`buy_side == false`) or ask (`buy_side == true`) from
+    /// the last few minutes of ticks; `None` if there were none (e.g. market closed).
+    pub async fn latest_price(&self, account_id: i64, symbol_id: i64, buy_side: bool) -> Result<Option<f64>> {
+        let now = crate::auth::unix_now() * 1000;
+        let quote = if buy_side { proto::ProtoOaQuoteType::Ask } else { proto::ProtoOaQuoteType::Bid };
+        let res: proto::ProtoOaGetTickDataRes = self
+            .request(proto::ProtoOaGetTickDataReq {
+                ctid_trader_account_id: account_id,
+                symbol_id,
+                r#type: quote as i32,
+                from_timestamp: Some(now - 10 * 60_000),
+                to_timestamp: Some(now),
+                ..Default::default()
+            })
+            .await?;
+        // Newest first; the first tick holds the absolute price.
+        Ok(res.tick_data.first().map(|t| crate::copy::from_relative_units(t.tick)))
+    }
+
     /// Open positions and pending orders.
     pub async fn reconcile(&self, account_id: i64) -> Result<proto::ProtoOaReconcileRes> {
         self.request(proto::ProtoOaReconcileReq { ctid_trader_account_id: account_id, ..Default::default() })

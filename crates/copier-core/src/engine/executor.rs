@@ -63,6 +63,22 @@ impl FollowerBook {
         self.positions.get_mut(&account_id)?.remove(&position_id)
     }
 
+    /// Replaces the real (non-simulated) copies on an account with fresh state.
+    pub fn replace_real(&mut self, account_id: i64, positions: Vec<PositionSnapshot>, orders: Vec<OrderSnapshot>) {
+        if let Some(m) = self.positions.get_mut(&account_id) {
+            m.retain(|id, _| *id < 0);
+        }
+        if let Some(m) = self.orders.get_mut(&account_id) {
+            m.retain(|id, _| *id < 0);
+        }
+        for p in positions {
+            self.upsert(p);
+        }
+        for o in orders {
+            self.upsert_order(o);
+        }
+    }
+
     /// Follower pending orders on `account_id` that copy `master_position_id`'s order.
     pub fn pending_for(&self, account_id: i64, master_position_id: i64) -> Vec<&OrderSnapshot> {
         let mut out: Vec<_> = self

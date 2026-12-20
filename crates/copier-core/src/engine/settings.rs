@@ -48,6 +48,11 @@ pub struct FollowerSettings {
     /// price; otherwise they are skipped. Omit to always fill.
     #[serde(default = "default_slippage")]
     pub max_slippage_pips: Option<f64>,
+    /// A master trade opened while the copier was offline is copied only if
+    /// the price is still within this many pips of the master's entry.
+    /// Omit to always copy missed trades.
+    #[serde(default = "default_missed")]
+    pub missed_trade_max_pips: Option<f64>,
     /// Per-trade cap in lots.
     #[serde(default)]
     pub max_lots: Option<f64>,
@@ -68,6 +73,9 @@ fn default_mode() -> SlTpMode {
 fn default_slippage() -> Option<f64> {
     Some(3.0)
 }
+fn default_missed() -> Option<f64> {
+    Some(3.0)
+}
 
 impl FollowerSettings {
     pub fn new(login: i64) -> Self {
@@ -77,6 +85,7 @@ impl FollowerSettings {
             multiplier: default_multiplier(),
             sl_tp_mode: default_mode(),
             max_slippage_pips: default_slippage(),
+            missed_trade_max_pips: default_missed(),
             max_lots: None,
             symbols: None,
         }
@@ -191,6 +200,9 @@ impl CopierSettings {
             if f.max_slippage_pips.is_some_and(|p| !(p.is_finite() && p >= 0.0)) {
                 return bad(format!("follower {}: max_slippage_pips must be >= 0", f.login));
             }
+            if f.missed_trade_max_pips.is_some_and(|p| !(p.is_finite() && p >= 0.0)) {
+                return bad(format!("follower {}: missed_trade_max_pips must be >= 0", f.login));
+            }
             if f.max_lots.is_some_and(|l| !(l.is_finite() && l > 0.0)) {
                 return bad(format!("follower {}: max_lots must be > 0", f.login));
             }
@@ -231,6 +243,11 @@ impl CopierSettings {
                 Some(p) => out.push_str(&format!("max_slippage_pips = {}\n", fmt_f64(p))),
                 None => out.push_str("# max_slippage_pips = 3.0\n"),
             }
+            out.push_str("# copy a trade the master opened while the copier was offline only within this many pips\n");
+            match f.missed_trade_max_pips {
+                Some(p) => out.push_str(&format!("missed_trade_max_pips = {}\n", fmt_f64(p))),
+                None => out.push_str("# missed_trade_max_pips = 3.0\n"),
+            }
             match f.max_lots {
                 Some(l) => out.push_str(&format!("max_lots = {}\n", fmt_f64(l))),
                 None => out.push_str("# per-trade cap in lots\n# max_lots = 5.0\n"),
@@ -260,6 +277,7 @@ mod tests {
         assert_eq!(f.multiplier, 1.0);
         assert_eq!(f.sl_tp_mode, SlTpMode::Relative);
         assert_eq!(f.max_slippage_pips, Some(3.0));
+        assert_eq!(f.missed_trade_max_pips, Some(3.0));
         assert_eq!(f.max_lots, None);
     }
 

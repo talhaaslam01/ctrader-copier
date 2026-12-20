@@ -20,6 +20,8 @@ pub enum CloseCause {
     Protection,
     /// Broker stop-out.
     StopOut,
+    /// Happened while the copier was offline (found when re-syncing).
+    Offline,
 }
 
 /// Why a master position's protection changed.
@@ -31,9 +33,16 @@ pub enum ProtectionCause {
     BreakEven,
 }
 
+/// A master position that was opened while the copier was offline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MissedTrade {
+    /// Current market price on the side a copy would trade at, if known.
+    pub current_price: Option<f64>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum MasterChange {
-    Opened { position: PositionSnapshot, fill_price: Option<f64>, fill_time_ms: Option<i64> },
+    Opened { position: PositionSnapshot, fill_price: Option<f64>, fill_time_ms: Option<i64>, missed: Option<MissedTrade> },
     Increased { position: PositionSnapshot, added: i64, fill_price: Option<f64> },
     Reduced { position: PositionSnapshot, closed: i64, before: i64, cause: CloseCause },
     /// `position` is the last snapshot before the close.
@@ -109,7 +118,7 @@ impl MasterBook {
                 return Vec::new();
             }
             let fill_time_ms = ev.deal.as_ref().map(|d| d.execution_timestamp);
-            return vec![MasterChange::Opened { position: snap, fill_price, fill_time_ms }];
+            return vec![MasterChange::Opened { position: snap, fill_price, fill_time_ms, missed: None }];
         };
 
         if snap.volume < prev.volume {
@@ -134,6 +143,70 @@ impl MasterBook {
             return Vec::new();
         }
         vec![MasterChange::ProtectionChanged { previous: prev.protection, cause: ProtectionCause::Manual, position: snap }]
+    }
+}
+
+impl MasterBook {
+    /// Compares the tracked positions with the account's current positions
+    /// (after a reconnect) and returns what changed while offline. New
+    /// positions are reported as missed trades.
+    pub fn resync(&mut self, current: Vec<PositionSnapshot>) -> Vec<MasterChange> {
+        let mut changes = Vec::new();
+        let current_ids: std::collections::HashSet<i64> = current.iter().map(|p| p.position_id).collect();
+        let gone: Vec<i64> = self.positions.keys().copied().filter(|id| !current_ids.contains(id)).collect();
+        for id in gone {
+            if let Some(last) = self.positions.remove(&id) {
+                changes.push(MasterChange::Closed { position: last, cause: CloseCause::Offline });
+            }
+        }
+        for snap in current {
+            match self.positions.insert(snap.position_id, snap.clone()) {
+                None => changes.push(MasterChange::Opened {
+                    fill_price: None,
+                    fill_time_ms: None,
+                    missed: Some(MissedTrade { current_price: None }),
+                    position: snap,
+                }),
+                Some(prev) if snap.volume < prev.volume => changes.push(MasterChange::Reduced {
+                    closed: prev.volume - snap.volume,
+                    before: prev.volume,
+                    cause: CloseCause::Offline,
+                    position: snap,
+                }),
+                Some(prev) if snap.volume > prev.volume => {
+                    changes.push(MasterChange::Increased { added: snap.volume - prev.volume, fill_price: None, position: snap })
+                }
+                Some(prev) if snap.protection != prev.protection => {
+                    changes.push(MasterChange::ProtectionChanged { previous: prev.protection, cause: ProtectionCause::Manual, position: snap })
+                }
+                Some(_) => {}
+            }
+        }
+        changes
+    }
+}
+
+impl MasterOrders {
+    /// Like [`MasterBook::resync`] for pending orders. Orders that disappeared
+    /// are reported as cancelled (if one filled, its position shows up as a
+    /// missed trade and the follower copy's own fill is respected).
+    pub fn resync(&mut self, current: Vec<OrderSnapshot>) -> Vec<OrderChange> {
+        let mut changes = Vec::new();
+        let current_ids: std::collections::HashSet<i64> = current.iter().map(|o| o.order_id).collect();
+        let gone: Vec<i64> = self.orders.keys().copied().filter(|id| !current_ids.contains(id)).collect();
+        for id in gone {
+            if let Some(order) = self.orders.remove(&id) {
+                changes.push(OrderChange::Ended { order, reason: OrderEnd::Cancelled });
+            }
+        }
+        for snap in current {
+            match self.orders.insert(snap.order_id, snap.clone()) {
+                None => changes.push(OrderChange::Placed(snap)),
+                Some(prev) if prev != snap => changes.push(OrderChange::Amended { order: snap, previous: Box::new(prev) }),
+                Some(_) => {}
+            }
+        }
+        changes
     }
 }
 
@@ -293,7 +366,7 @@ mod tests {
 
         let ev = with_deal(event(Exec::OrderFilled, pos), 1.10003, 1234);
         match book.apply(MASTER, &ev).as_slice() {
-            [MasterChange::Opened { position, fill_price, fill_time_ms }] => {
+            [MasterChange::Opened { position, fill_price, fill_time_ms, missed: None }] => {
                 assert_eq!(position.position_id, 100);
                 assert_eq!(*fill_price, Some(1.10003));
                 assert_eq!(*fill_time_ms, Some(1234));
@@ -481,6 +554,51 @@ mod tests {
         let mut sltp = proto_limit(2, 20, 1.1);
         sltp.order_type = proto::ProtoOaOrderType::StopLossTakeProfit as i32;
         assert!(book.apply(MASTER, &order_event(Exec::OrderAccepted, sltp)).is_empty());
+    }
+
+    #[test]
+    fn resync_reports_offline_changes() {
+        use crate::engine::model::test_support::proto_position;
+        let (mut book, mut pos) = opened_book(); // #100 BUY 1 lot, SL 1.098
+        book.seed([PositionSnapshot::from_proto(MASTER, &proto_position(200, Side::Sell, 100_000, 1.2)).unwrap()]);
+
+        pos.trade_data.volume = 6_000_000; // partially closed offline
+        pos.stop_loss = Some(1.0990);
+        let new = proto_position(300, Side::Buy, 200_000, 1.25); // opened offline
+        let changes = book.resync(vec![
+            PositionSnapshot::from_proto(MASTER, &pos).unwrap(),
+            PositionSnapshot::from_proto(MASTER, &new).unwrap(),
+        ]);
+        // #200 closed offline, #100 reduced, #300 missed.
+        assert!(changes.iter().any(|c| matches!(c, MasterChange::Closed { position, cause: CloseCause::Offline } if position.position_id == 200)));
+        assert!(changes.iter().any(|c| matches!(c, MasterChange::Reduced { cause: CloseCause::Offline, closed: 4_000_000, .. })));
+        assert!(changes.iter().any(|c| matches!(c, MasterChange::Opened { missed: Some(_), position, .. } if position.position_id == 300)));
+        assert_eq!(book.len(), 2);
+
+        // Same state again: nothing to do.
+        let again = book.resync(book.positions().cloned().collect());
+        assert!(again.is_empty());
+    }
+
+    #[test]
+    fn resync_reports_protection_only_changes() {
+        let (mut book, mut pos) = opened_book();
+        pos.take_profit = Some(1.1100);
+        let changes = book.resync(vec![PositionSnapshot::from_proto(MASTER, &pos).unwrap()]);
+        assert!(matches!(changes.as_slice(), [MasterChange::ProtectionChanged { cause: ProtectionCause::Manual, .. }]));
+    }
+
+    #[test]
+    fn order_resync_reports_new_changed_and_gone_orders() {
+        use crate::engine::model::test_support::proto_limit;
+        let mut orders = MasterOrders::default();
+        orders.seed([OrderSnapshot::from_proto(MASTER, &proto_limit(1, 10, 1.1)).unwrap(), OrderSnapshot::from_proto(MASTER, &proto_limit(2, 20, 1.2)).unwrap()]);
+        let mut moved = proto_limit(2, 20, 1.19);
+        moved.stop_loss = Some(1.18);
+        let changes = orders.resync(vec![OrderSnapshot::from_proto(MASTER, &moved).unwrap(), OrderSnapshot::from_proto(MASTER, &proto_limit(3, 30, 1.3)).unwrap()]);
+        assert!(changes.iter().any(|c| matches!(c, OrderChange::Ended { order, reason: OrderEnd::Cancelled } if order.order_id == 1)));
+        assert!(changes.iter().any(|c| matches!(c, OrderChange::Amended { order, .. } if order.order_id == 2)));
+        assert!(changes.iter().any(|c| matches!(c, OrderChange::Placed(o) if o.order_id == 3)));
     }
 
     #[test]

@@ -67,6 +67,8 @@ oa_messages! {
     ProtoOaAccountDisconnectEvent => Pt::ProtoOaAccountDisconnectEvent,
     ProtoOaRefreshTokenReq => Pt::ProtoOaRefreshTokenReq,
     ProtoOaRefreshTokenRes => Pt::ProtoOaRefreshTokenRes,
+    ProtoOaGetTickDataReq => Pt::ProtoOaGetTickdataReq,
+    ProtoOaGetTickDataRes => Pt::ProtoOaGetTickdataRes,
     ProtoOaDealListByPositionIdReq => Pt::ProtoOaDealListByPositionIdReq,
     ProtoOaDealListByPositionIdRes => Pt::ProtoOaDealListByPositionIdRes,
     ProtoOAv1SubscribeExecutionEventsReq => Pt::ProtoOaV1SubscribeExecutionEventsReq,

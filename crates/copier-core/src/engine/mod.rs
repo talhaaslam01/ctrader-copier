@@ -188,27 +188,16 @@ impl Engine {
             let mut symbols = Vec::new();
             for snap in rec.position.iter().filter_map(|p| PositionSnapshot::from_proto(f.account_id, p)) {
                 let Some(mid) = snap.copied_from() else { continue };
+                symbols.push(snap.symbol_id);
                 if engine.master.get(mid).is_some() {
-                    symbols.push(snap.symbol_id);
-                    engine.book.upsert(snap);
                     linked += 1;
-                } else {
-                    engine.warn(format!(
-                        "follower {} position #{} copies master #{mid}, which is no longer open (left untouched)",
-                        f.login, snap.position_id
-                    ));
                 }
+                engine.book.upsert(snap);
             }
             for order in rec.order.iter().filter_map(|o| OrderSnapshot::from_proto(f.account_id, o)) {
-                let Some(mid) = order.copied_from() else { continue };
-                if engine.orders.all().any(|m| m.position_id == Some(mid)) {
+                if order.copied_from().is_some() {
                     symbols.push(order.symbol_id);
                     engine.book.upsert_order(order);
-                } else {
-                    engine.warn(format!(
-                        "follower {} pending order #{} copies a master order that is no longer working (left untouched)",
-                        f.login, order.order_id
-                    ));
                 }
             }
             engine.catalog.ensure_specs(&client, f.account_id, &symbols).await?;
@@ -222,6 +211,7 @@ impl Engine {
             master_positions: engine.master.len(),
             linked_positions: linked,
         });
+        engine.close_orphans(&Default::default()).await;
         if uncopied > 0 {
             engine.warn(format!(
                 "{uncopied} master position(s) were already open without copies; they are tracked but not copied"
@@ -232,6 +222,93 @@ impl Engine {
 
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// Swaps in new connections (after a reconnect) and re-syncs.
+    pub async fn reconnect(&mut self, clients: HashMap<i64, Client>) -> Result<()> {
+        self.clients = clients;
+        self.resync().await
+    }
+
+    /// Re-reads every account and acts on what changed while offline:
+    /// copies of positions closed meanwhile are closed, offline SL/TP changes
+    /// and partial closes are applied (by target size), and trades opened
+    /// meanwhile are copied only if the price is still close to the entry.
+    pub async fn resync(&mut self) -> Result<()> {
+        // Followers first, so plans see their real current state.
+        for f in self.followers.clone() {
+            let client = self.client(f.account_id)?.clone();
+            let rec = client.reconcile(f.account_id).await?;
+            let positions: Vec<_> = rec
+                .position
+                .iter()
+                .filter_map(|p| PositionSnapshot::from_proto(f.account_id, p))
+                .filter(|p| p.copied_from().is_some())
+                .collect();
+            let orders: Vec<_> = rec.order.iter().filter_map(|o| OrderSnapshot::from_proto(f.account_id, o)).filter(|o| o.copied_from().is_some()).collect();
+            let symbols: Vec<i64> = positions.iter().map(|p| p.symbol_id).chain(orders.iter().map(|o| o.symbol_id)).collect();
+            self.catalog.ensure_specs(&client, f.account_id, &symbols).await?;
+            self.book.replace_real(f.account_id, positions, orders);
+        }
+
+        let master_client = self.client(self.master_id)?.clone();
+        let rec = master_client.reconcile(self.master_id).await?;
+        let positions: Vec<_> = rec.position.iter().filter_map(|p| PositionSnapshot::from_proto(self.master_id, p)).collect();
+        let orders: Vec<_> = rec.order.iter().filter_map(|o| OrderSnapshot::from_proto(self.master_id, o)).collect();
+        let symbols: Vec<i64> = positions.iter().map(|p| p.symbol_id).chain(orders.iter().map(|o| o.symbol_id)).collect();
+        self.catalog.ensure_specs(&master_client, self.master_id, &symbols).await?;
+
+        // Master ids whose copies the diff already deals with (not orphans).
+        let mut handled = std::collections::HashSet::new();
+        for change in self.orders.resync(orders) {
+            if let OrderChange::Ended { order, .. } = &change {
+                handled.extend(order.position_id);
+            }
+            self.on_order_change(change).await;
+        }
+        for mut change in self.master.resync(positions) {
+            match &mut change {
+                MasterChange::Opened { position, missed: Some(m), .. } => {
+                    let (symbol, buy) = (position.symbol_id, position.side == Side::Buy);
+                    m.current_price = master_client.latest_price(self.master_id, symbol, buy).await.ok().flatten();
+                }
+                MasterChange::Closed { position, .. } => {
+                    handled.insert(position.position_id);
+                }
+                _ => {}
+            }
+            self.on_master_change(change).await;
+        }
+        self.close_orphans(&handled).await;
+        Ok(())
+    }
+
+    /// Follower copies whose master position (or pending order) no longer
+    /// exists are closed (or cancelled): closes always reconcile.
+    async fn close_orphans(&mut self, handled: &std::collections::HashSet<i64>) {
+        let mut plan = Plan::default();
+        for p in self.book.all() {
+            let Some(mid) = p.copied_from() else { continue };
+            if self.master.get(mid).is_none() && !handled.contains(&mid) {
+                plan.actions.push(Action::Close(planner::CloseOrder {
+                    account_id: p.account_id,
+                    position_id: p.position_id,
+                    master_position_id: mid,
+                    volume: p.volume,
+                    full: true,
+                }));
+            }
+        }
+        for o in self.book.all_orders() {
+            let Some(mid) = o.copied_from() else { continue };
+            if !self.orders.all().any(|m| m.position_id == Some(mid)) && !handled.contains(&mid) {
+                plan.actions.push(Action::CancelPending(planner::CancelPending { account_id: o.account_id, order_id: o.order_id, master_position_id: mid }));
+            }
+        }
+        if !plan.actions.is_empty() {
+            self.warn(format!("{} follower copies belong to master positions/orders that no longer exist; closing them", plan.actions.len()));
+            self.execute(plan).await;
+        }
     }
 
     /// Current master positions and their follower copies, for display.
@@ -733,6 +810,7 @@ fn cause_text(c: CloseCause) -> &'static str {
         CloseCause::Manual => "manual",
         CloseCause::Protection => "SL/TP",
         CloseCause::StopOut => "stop-out",
+        CloseCause::Offline => "while the copier was offline",
     }
 }
 
