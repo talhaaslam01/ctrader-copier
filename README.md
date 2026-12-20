@@ -58,7 +58,7 @@ The access token lives in `token.json` in the data directory and is refreshed au
 ## Step 2: run the copier (dry-run)
 
 ```sh
-copier init --master 5100001   # writes copier.toml (every other account becomes a follower)
+copier init --master <login>   # writes copier.toml (every other account becomes a follower)
 copier run                     # DRY-RUN: shows what it would do, sends nothing
 ```
 

@@ -92,6 +92,8 @@ Alerts: desktop notifications, sound, and in-app (log plus status badges).
 
 ## 9. Build plan
 
+Progress and remaining tasks are tracked in [TODO.md](TODO.md).
+
 1. Connectivity: OAuth sign-in, listing accounts, and streaming master execution events. This step proves that FTMO accounts work through the Open API.
 2. Market copy: open, close, partial close, SL/TP (both modes), multiplier, slippage limit.
 3. Pending orders: limit, stop, stop-limit, amendments and cancellations, advanced TP, break-even, trailing stop.
