@@ -1,0 +1,48 @@
+# Builds the Windows installer and publishes a GitHub Release whenever
+# code lands on main (e.g. a merged pull request).
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ilammy/setup-nasm@v1
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: apps/desktop/.node-version
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      # Each merge gets its own release: v<app version>-build.<run number>.
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/desktop
+          tagName: v__VERSION__-build.${{ github.run_number }}
+          releaseName: cTrader Copier v__VERSION__ (build ${{ github.run_number }})
+          releaseBody: |
+            Windows installer for commit ${{ github.sha }}.
+            The copier starts in dry run; live copying needs "Go live" and the master login.
+          releaseDraft: false
+          prerelease: false
