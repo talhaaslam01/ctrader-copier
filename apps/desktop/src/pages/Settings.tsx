@@ -22,6 +22,7 @@ import { errorMessage } from '../api/backend';
 import type { CredentialsInfo } from '../api/types';
 import { InfoNote } from '../components/InfoNote';
 import { PageHeader } from '../components/PageHeader';
+import { PalettePicker } from '../components/PalettePicker';
 import { useCopier } from '../state/CopierContext';
 
 function CredentialsCard({ info, onSaved }: { info: CredentialsInfo; onSaved(): void }) {
@@ -199,9 +200,15 @@ function AppearanceCard() {
   const { colorScheme, setColorScheme } = useMantineColorScheme();
   return (
     <Card>
-      <Title order={4} mb="md">
+      <Title order={4} mb={4}>
         Appearance
       </Title>
+      <Text size="sm" c="dimmed" mb="md">
+        Theme and colors are saved on this computer.
+      </Text>
+      <Text size="sm" fw={500} mb={6}>
+        Theme
+      </Text>
       <SegmentedControl
         maw={480}
         value={colorScheme}
@@ -211,7 +218,12 @@ function AppearanceCard() {
           { value: 'light', label: 'Light' },
           { value: 'auto', label: 'Follow system' },
         ]}
+        mb="lg"
       />
+      <Text size="sm" fw={500} mb={6}>
+        Color palette
+      </Text>
+      <PalettePicker />
     </Card>
   );
 }

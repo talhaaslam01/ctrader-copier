@@ -1,7 +1,7 @@
 import { AppShell, Badge, Box, Group, MantineProvider, NavLink, ScrollArea, Stack, Text } from '@mantine/core';
 import { Notifications } from '@mantine/notifications';
 import { IconActivity, IconChartCandle, IconLayoutDashboard, IconSettings, IconUsersGroup } from '@tabler/icons-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { Backend } from './api/backend';
 import { AppLogo } from './components/AppLogo';
 import { ColorSchemeToggle } from './components/ColorSchemeToggle';
@@ -13,7 +13,9 @@ import { Followers } from './pages/Followers';
 import { Positions } from './pages/Positions';
 import { Settings } from './pages/Settings';
 import { CopierProvider, useCopier } from './state/CopierContext';
-import { cssVariablesResolver, theme } from './theme';
+import { paletteResolver } from './palettes';
+import { PaletteProvider, usePaletteState } from './state/palette';
+import { buildTheme } from './theme';
 
 const PAGES: { id: Page; label: string; icon: typeof IconActivity }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: IconLayoutDashboard },
@@ -30,12 +32,12 @@ function Shell() {
 
   return (
     <NavContext.Provider value={setPage}>
-      <AppShell header={{ height: 52 }} navbar={{ width: 220, breakpoint: 0 }} padding="xl">
+      <AppShell header={{ height: 56 }} navbar={{ width: 236, breakpoint: 0 }} padding="xl">
         <AppShell.Header>
           <Group h="100%" px="md" justify="space-between" wrap="nowrap">
             <Group gap={10} wrap="nowrap">
-              <AppLogo size={24} />
-              <Text fw={600} size="md">
+              <AppLogo size={26} />
+              <Text fw={600} size="lg">
                 cTrader Copier
               </Text>
               {backend.isDemo && (
@@ -58,7 +60,7 @@ function Shell() {
                 <NavLink
                   key={p.id}
                   label={p.label}
-                  leftSection={<p.icon size={18} stroke={1.7} />}
+                  leftSection={<p.icon size={19} stroke={1.7} />}
                   active={page === p.id}
                   onClick={() => setPage(p.id)}
                   variant="subtle"
@@ -95,12 +97,18 @@ function Shell() {
 }
 
 export default function App({ backend }: { backend: Backend }) {
+  const paletteState = usePaletteState();
+  const { palette } = paletteState;
+  const theme = useMemo(() => buildTheme(palette), [palette]);
+  const resolver = useMemo(() => paletteResolver(palette), [palette]);
   return (
-    <MantineProvider theme={theme} cssVariablesResolver={cssVariablesResolver} defaultColorScheme="dark">
-      <Notifications position="bottom-right" />
-      <CopierProvider backend={backend}>
-        <Shell />
-      </CopierProvider>
-    </MantineProvider>
+    <PaletteProvider value={paletteState}>
+      <MantineProvider theme={theme} cssVariablesResolver={resolver} defaultColorScheme="dark">
+        <Notifications position="bottom-right" />
+        <CopierProvider backend={backend}>
+          <Shell />
+        </CopierProvider>
+      </MantineProvider>
+    </PaletteProvider>
   );
 }

@@ -73,6 +73,17 @@ describe('App (mock backend)', () => {
     expect(await screen.findByText('Swing 200k')).toBeInTheDocument();
   });
 
+  it('switches the color palette and remembers it', async () => {
+    window.localStorage.clear();
+    render(<App backend={createMockBackend({ autoplay: false })} />);
+    await userEvent.click(await screen.findByText('Settings'));
+    const iris = await screen.findByTestId('palette-iris');
+    expect(screen.getByTestId('palette-indigo')).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(iris);
+    expect(iris).toHaveAttribute('aria-pressed', 'true');
+    expect(window.localStorage.getItem('copier.palette')).toBe('iris');
+  });
+
   it('blocks saving an invalid multiplier', async () => {
     const backend = createMockBackend({ autoplay: false });
     render(<App backend={backend} />);
