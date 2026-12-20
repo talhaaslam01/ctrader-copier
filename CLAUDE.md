@@ -11,7 +11,7 @@ cTrader trade copier for the user's own FTMO accounts: one master copies to N fo
 - **Dry-run is the default and stays on** unless the user explicitly says otherwise. Never run `copier run --live` or click "Go live" yourself. Running the engine in dry-run against the real accounts is allowed.
 - Test order-sending code only against the mock servers in `crates/copier-core/tests/` and the frontend mock backend.
 - Git: work on `feat/*` branches. Merge into `main` only after tests pass and the user has validated against real accounts. Don't commit `.env`, `credentials.json` or `token.json`.
-- Don't put the user's real account numbers in code or docs; tests use fictional logins (5100001, 5100002, …).
+- **The repo is public** (github.com/talhaaslam01/ctrader-copier). Never commit secrets or personal data. Don't put the user's real account numbers in code, docs or commit messages; tests use fictional logins (5100001, 5100002, …). Commits use the GitHub no-reply email (set in this repo's git config).
 
 ## Environment
 
