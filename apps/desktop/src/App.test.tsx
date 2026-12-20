@@ -38,6 +38,22 @@ describe('App (mock backend)', () => {
     expect((await backend.status()).mode).toBe('live');
   });
 
+  it('panic closes copies after confirmation and pauses copying', async () => {
+    const backend = createMockBackend({ autoplay: false });
+    render(<App backend={backend} />);
+    const start = await screen.findByRole('button', { name: /start dry run/i });
+    await waitFor(() => expect(start).toBeEnabled());
+    await userEvent.click(start);
+    await userEvent.click(await screen.findByRole('button', { name: /^panic$/i }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/manual trades/i)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: /close all copies/i }));
+    expect(await screen.findByTestId('paused-note')).toBeInTheDocument();
+    expect((await backend.snapshot()).paused).toBe(true);
+    // Risk meters show while running.
+    expect(screen.getByTestId(`risk-${MOCK_LOGINS.followerB}`)).toHaveTextContent('Guard active');
+  });
+
   it('shows setup steps when nothing is configured', async () => {
     render(<App backend={createMockBackend({ autoplay: false, configured: false, signedIn: false })} />);
     expect(await screen.findByText(/finish setting up/i)).toBeInTheDocument();

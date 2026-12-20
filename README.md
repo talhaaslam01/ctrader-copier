@@ -10,7 +10,7 @@ Copies trades from one FTMO cTrader account (master) to others (followers) throu
 | 2. Market copy engine (open, close, partial close, SL/TP, TP levels, break-even) | Built and tested against a fake server. **Runs in dry-run by default** |
 | 3. Pending orders (limit, stop, stop-limit) | Built and tested against a fake server (`feat/pending-orders`) |
 | 4. Reconnect, re-sync, missed trades, saved activity log | Built and tested against a fake server (`feat/reconnect`) |
-| 5. Risk guards | Not started |
+| 5. Risk guards (FTMO loss limits, position cap, panic button, risk meters) | Built and tested against a fake server (`feat/risk-guards`) |
 | 6. Desktop app (Tauri + React + Mantine) | First version: dashboard, copy settings, positions, activity, settings, dark/light theme. Tray/autostart, history and risk meters still to come |
 | 7. Windows installer | Not started |
 

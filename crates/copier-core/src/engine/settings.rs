@@ -46,19 +46,53 @@ pub struct FollowerSettings {
     pub sl_tp_mode: SlTpMode,
     /// Market copies only fill within this many pips of the master's fill
     /// price; otherwise they are skipped. Omit to always fill.
-    #[serde(default = "default_slippage")]
+    #[serde(default = "default_slippage", deserialize_with = "number_or_off")]
     pub max_slippage_pips: Option<f64>,
     /// A master trade opened while the copier was offline is copied only if
     /// the price is still within this many pips of the master's entry.
     /// Omit to always copy missed trades.
-    #[serde(default = "default_missed")]
+    #[serde(default = "default_missed", deserialize_with = "number_or_off")]
     pub missed_trade_max_pips: Option<f64>,
     /// Per-trade cap in lots.
     #[serde(default)]
     pub max_lots: Option<f64>,
+    /// Account size for the loss limits (FTMO's initial balance). Omit to use
+    /// the balance when the copier starts.
+    #[serde(default)]
+    pub account_size: Option<f64>,
+    /// Daily loss limit, % of account size below the day's starting balance
+    /// (day starts at midnight Europe/Prague). Omit to disable.
+    #[serde(default = "default_daily_loss", deserialize_with = "number_or_off")]
+    pub daily_loss_limit_pct: Option<f64>,
+    /// Max loss limit, % of account size below the account size. Omit to disable.
+    #[serde(default = "default_max_loss", deserialize_with = "number_or_off")]
+    pub max_loss_limit_pct: Option<f64>,
+    /// Stop copying new trades this many % (of account size) before a limit.
+    #[serde(default = "default_buffer")]
+    pub loss_guard_buffer_pct: f64,
+    /// Maximum open copies on this account. Omit for no cap.
+    #[serde(default)]
+    pub max_open_positions: Option<u32>,
     /// Only copy these symbols (by name). Omit to copy everything.
     #[serde(default)]
     pub symbols: Option<Vec<String>>,
+}
+
+/// A number, or `"off"` (TOML) / `null` (JSON from the app) to disable the setting.
+/// TOML has no null, so a missing key means "use the default".
+fn number_or_off<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<f64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Number(f64),
+        Text(String),
+    }
+    match Option::<Value>::deserialize(d)? {
+        None => Ok(None),
+        Some(Value::Number(n)) => Ok(Some(n)),
+        Some(Value::Text(t)) if t.eq_ignore_ascii_case("off") => Ok(None),
+        Some(Value::Text(t)) => Err(serde::de::Error::custom(format!("expected a number or \"off\", got {t:?}"))),
+    }
 }
 
 fn default_true() -> bool {
@@ -76,6 +110,15 @@ fn default_slippage() -> Option<f64> {
 fn default_missed() -> Option<f64> {
     Some(3.0)
 }
+fn default_daily_loss() -> Option<f64> {
+    Some(5.0)
+}
+fn default_max_loss() -> Option<f64> {
+    Some(10.0)
+}
+fn default_buffer() -> f64 {
+    1.0
+}
 
 impl FollowerSettings {
     pub fn new(login: i64) -> Self {
@@ -87,8 +130,17 @@ impl FollowerSettings {
             max_slippage_pips: default_slippage(),
             missed_trade_max_pips: default_missed(),
             max_lots: None,
+            account_size: None,
+            daily_loss_limit_pct: default_daily_loss(),
+            max_loss_limit_pct: default_max_loss(),
+            loss_guard_buffer_pct: default_buffer(),
+            max_open_positions: None,
             symbols: None,
         }
+    }
+
+    pub fn risk_limits(&self) -> super::risk::RiskLimits {
+        super::risk::RiskLimits { daily_pct: self.daily_loss_limit_pct, max_pct: self.max_loss_limit_pct, buffer_pct: self.loss_guard_buffer_pct }
     }
 
     pub fn volume_rules(&self) -> VolumeRules {
@@ -203,6 +255,20 @@ impl CopierSettings {
             if f.missed_trade_max_pips.is_some_and(|p| !(p.is_finite() && p >= 0.0)) {
                 return bad(format!("follower {}: missed_trade_max_pips must be >= 0", f.login));
             }
+            for (name, pct) in [("daily_loss_limit_pct", f.daily_loss_limit_pct), ("max_loss_limit_pct", f.max_loss_limit_pct)] {
+                if pct.is_some_and(|p| !(p.is_finite() && p > 0.0 && p <= 100.0)) {
+                    return bad(format!("follower {}: {name} must be between 0 and 100", f.login));
+                }
+            }
+            if !(f.loss_guard_buffer_pct.is_finite() && f.loss_guard_buffer_pct >= 0.0) {
+                return bad(format!("follower {}: loss_guard_buffer_pct must be >= 0", f.login));
+            }
+            if f.account_size.is_some_and(|a| !(a.is_finite() && a > 0.0)) {
+                return bad(format!("follower {}: account_size must be > 0", f.login));
+            }
+            if f.max_open_positions == Some(0) {
+                return bad(format!("follower {}: max_open_positions must be at least 1", f.login));
+            }
             if f.max_lots.is_some_and(|l| !(l.is_finite() && l > 0.0)) {
                 return bad(format!("follower {}: max_lots must be > 0", f.login));
             }
@@ -239,18 +305,24 @@ impl CopierSettings {
                     SlTpMode::Relative => "relative",
                 },
             ));
-            match f.max_slippage_pips {
-                Some(p) => out.push_str(&format!("max_slippage_pips = {}\n", fmt_f64(p))),
-                None => out.push_str("# max_slippage_pips = 3.0\n"),
-            }
+            out.push_str(&format!("max_slippage_pips = {}\n", number_or_off_text(f.max_slippage_pips)));
             out.push_str("# copy a trade the master opened while the copier was offline only within this many pips\n");
-            match f.missed_trade_max_pips {
-                Some(p) => out.push_str(&format!("missed_trade_max_pips = {}\n", fmt_f64(p))),
-                None => out.push_str("# missed_trade_max_pips = 3.0\n"),
-            }
+            out.push_str(&format!("missed_trade_max_pips = {}\n", number_or_off_text(f.missed_trade_max_pips)));
             match f.max_lots {
                 Some(l) => out.push_str(&format!("max_lots = {}\n", fmt_f64(l))),
                 None => out.push_str("# per-trade cap in lots\n# max_lots = 5.0\n"),
+            }
+            out.push_str("# FTMO loss limits (% of account size); the day resets at midnight Prague time\n");
+            match f.account_size {
+                Some(a) => out.push_str(&format!("account_size = {}\n", fmt_f64(a))),
+                None => out.push_str("# account_size = 100000.0   # default: balance when the copier starts\n"),
+            }
+            out.push_str(&format!("daily_loss_limit_pct = {}\n", number_or_off_text(f.daily_loss_limit_pct)));
+            out.push_str(&format!("max_loss_limit_pct = {}\n", number_or_off_text(f.max_loss_limit_pct)));
+            out.push_str(&format!("# stop copying new trades this close to a limit\nloss_guard_buffer_pct = {}\n", fmt_f64(f.loss_guard_buffer_pct)));
+            match f.max_open_positions {
+                Some(n) => out.push_str(&format!("max_open_positions = {n}\n")),
+                None => out.push_str("# max_open_positions = 5\n"),
             }
             match &f.symbols {
                 Some(list) => out.push_str(&format!("symbols = {list:?}\n")),
@@ -259,6 +331,11 @@ impl CopierSettings {
         }
         out
     }
+}
+
+/// `3.0`, or `"off"` for a disabled setting.
+fn number_or_off_text(v: Option<f64>) -> String {
+    v.map_or_else(|| "\"off\"".to_owned(), fmt_f64)
 }
 
 fn fmt_f64(v: f64) -> String {
@@ -278,6 +355,8 @@ mod tests {
         assert_eq!(f.sl_tp_mode, SlTpMode::Relative);
         assert_eq!(f.max_slippage_pips, Some(3.0));
         assert_eq!(f.missed_trade_max_pips, Some(3.0));
+        assert_eq!((f.daily_loss_limit_pct, f.max_loss_limit_pct, f.loss_guard_buffer_pct), (Some(5.0), Some(10.0), 1.0));
+        assert_eq!((f.account_size, f.max_open_positions), (None, None));
         assert_eq!(f.max_lots, None);
     }
 
@@ -285,6 +364,11 @@ mod tests {
     fn commented_template_roundtrips() {
         let mut f = FollowerSettings::new(5_100_002);
         f.max_lots = Some(2.5);
+        f.account_size = Some(100_000.0);
+        f.max_open_positions = Some(4);
+        f.daily_loss_limit_pct = None;
+        f.max_slippage_pips = None;
+        f.missed_trade_max_pips = None;
         f.symbols = Some(vec!["EURUSD".into()]);
         let s = CopierSettings {
             master: 5_100_001,
@@ -305,6 +389,8 @@ mod tests {
             ("master = 1\n[[followers]]\nlogin = 2\nmax_lots = -1\n", "max_lots"),
             ("master = 1\n[[followers]]\nlogin = 2\nsl_tp_mode = \"sideways\"\n", "sl_tp_mode"),
             ("master = 1\ndry_run = false\n", "dry_run"),
+            ("master = 1\n[[followers]]\nlogin = 2\ndaily_loss_limit_pct = 150\n", "daily_loss_limit_pct"),
+            ("master = 1\n[[followers]]\nlogin = 2\nmax_open_positions = 0\n", "max_open_positions"),
         ] {
             let err = CopierSettings::from_toml(toml).unwrap_err().to_string();
             assert!(err.contains(needle), "{toml:?} → {err}");
@@ -342,6 +428,22 @@ mod tests {
         assert_eq!(CopierSettings::load_optional(dir.path()).unwrap(), Some(s));
         let bad = CopierSettings { master: 1, followers: vec![FollowerSettings::new(1)], names: BTreeMap::new() };
         assert!(bad.save(dir.path()).is_err());
+    }
+
+    #[test]
+    fn settings_can_be_switched_off_explicitly() {
+        let s = CopierSettings::from_toml(
+            "master = 1\n[[followers]]\nlogin = 2\nmax_slippage_pips = \"off\"\ndaily_loss_limit_pct = \"OFF\"\nmissed_trade_max_pips = 4\n",
+        )
+        .unwrap();
+        let f = &s.followers[0];
+        assert_eq!((f.max_slippage_pips, f.daily_loss_limit_pct, f.missed_trade_max_pips), (None, None, Some(4.0)));
+        assert_eq!(f.max_loss_limit_pct, Some(10.0), "missing key keeps the default");
+        let err = CopierSettings::from_toml("master = 1\n[[followers]]\nlogin = 2\nmax_slippage_pips = \"lots\"\n").unwrap_err();
+        assert!(err.to_string().contains("off"), "{err}");
+        // JSON from the app uses null.
+        let json: FollowerSettings = serde_json::from_str(r#"{"login":2,"max_slippage_pips":null}"#).unwrap();
+        assert_eq!(json.max_slippage_pips, None);
     }
 
     #[test]

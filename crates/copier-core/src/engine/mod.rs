@@ -10,6 +10,7 @@ pub mod classify;
 pub mod executor;
 pub mod model;
 pub mod planner;
+pub mod risk;
 pub mod runner;
 pub mod settings;
 
@@ -28,6 +29,19 @@ use catalog::SymbolCatalog;
 use classify::{CloseCause, MasterBook, MasterChange, MasterOrders, OrderChange, OrderEnd, ProtectionCause};
 use executor::{FollowerBook, FollowerUpdate};
 use model::{OrderSnapshot, PositionSnapshot, Protection};
+use risk::RiskStatus;
+
+/// Shown as the block reason after the panic button.
+const PAUSED_REASON: &str = "copying is paused (panic button); restart the copier to resume";
+
+/// Per-follower values the loss limits are measured against.
+#[derive(Debug, Clone, Copy)]
+struct RiskBase {
+    day_start_ms: i64,
+    day_start_balance: f64,
+    /// Balance when the copier started, used if `account_size` isn't set.
+    initial_balance: f64,
+}
 use planner::{Action, FollowerView, NoticeKind, Plan};
 use settings::FollowerSettings;
 
@@ -124,6 +138,15 @@ pub struct OrderView {
     pub position_id: Option<i64>,
 }
 
+/// A follower's loss-limit status for the dashboard.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RiskView {
+    pub login: i64,
+    #[serde(flatten)]
+    pub status: RiskStatus,
+}
+
 /// Positions and pending orders known to the engine.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -133,6 +156,9 @@ pub struct EngineSnapshot {
     pub followers: Vec<PositionView>,
     pub master_orders: Vec<OrderView>,
     pub follower_orders: Vec<OrderView>,
+    pub risk: Vec<RiskView>,
+    /// The panic button was used; no new copies until restart.
+    pub paused: bool,
 }
 
 pub struct Engine {
@@ -145,6 +171,9 @@ pub struct Engine {
     orders: MasterOrders,
     book: FollowerBook,
     catalog: SymbolCatalog,
+    risk: HashMap<i64, RiskStatus>,
+    risk_base: HashMap<i64, RiskBase>,
+    paused: bool,
     /// Master fill time per position, for latency stats.
     master_fill_ms: HashMap<i64, i64>,
     out: mpsc::UnboundedSender<EngineEvent>,
@@ -165,6 +194,9 @@ impl Engine {
             orders: MasterOrders::default(),
             book: FollowerBook::default(),
             catalog: SymbolCatalog::default(),
+            risk: HashMap::new(),
+            risk_base: HashMap::new(),
+            paused: false,
             master_fill_ms: HashMap::new(),
             out,
         };
@@ -207,6 +239,7 @@ impl Engine {
             engine.catalog.ensure_specs(&client, f.account_id, &symbols).await?;
         }
 
+        engine.refresh_risk().await;
         let uncopied = engine.master_positions_without_copies();
         engine.emit(EngineEvent::Started {
             mode: engine.mode,
@@ -325,7 +358,75 @@ impl Engine {
         master_orders.sort_by_key(|o| o.order_id);
         let mut follower_orders: Vec<OrderView> = self.book.all_orders().map(|o| self.order_view(o, o.copied_from())).collect();
         follower_orders.sort_by_key(|o| (o.login, o.order_id));
-        EngineSnapshot { mode: self.mode, master, followers, master_orders, follower_orders }
+        let mut risk: Vec<RiskView> = self.risk.iter().map(|(acc, status)| RiskView { login: self.login(*acc), status: status.clone() }).collect();
+        risk.sort_by_key(|r| r.login);
+        EngineSnapshot { mode: self.mode, master, followers, master_orders, follower_orders, risk, paused: self.paused }
+    }
+
+    /// Re-reads every follower's balance, equity and start-of-day balance and
+    /// re-evaluates the loss guards. Logs when a guard trips or clears.
+    pub async fn refresh_risk(&mut self) {
+        let now = crate::auth::unix_now() * 1000;
+        let day_start_ms = risk::prague_day_start_ms(now);
+        for f in self.followers.clone() {
+            let Some(client) = self.clients.get(&f.account_id).cloned() else { continue };
+            let measured = async {
+                let t = client.trader(f.account_id).await?;
+                let balance = crate::api::money(t.balance, t.money_digits);
+                let equity = balance + client.unrealized_pnl(f.account_id).await?;
+                let day_start_balance = match self.risk_base.get(&f.account_id) {
+                    Some(b) if b.day_start_ms == day_start_ms => b.day_start_balance,
+                    _ => client.balance_since(f.account_id, day_start_ms, balance).await?,
+                };
+                Ok::<_, Error>((balance, equity, day_start_balance))
+            }
+            .await;
+            let (balance, equity, day_start_balance) = match measured {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::warn!("risk refresh for {} failed: {e}", f.login);
+                    continue;
+                }
+            };
+            let base = self.risk_base.entry(f.account_id).or_insert(RiskBase { day_start_ms, day_start_balance, initial_balance: balance });
+            base.day_start_ms = day_start_ms;
+            base.day_start_balance = day_start_balance;
+            let inputs = risk::RiskInputs { balance, equity, day_start_balance, account_size: f.settings.account_size.unwrap_or(base.initial_balance) };
+            let status = risk::evaluate(inputs, f.settings.risk_limits());
+            let was = self.risk.get(&f.account_id).and_then(|r| r.blocked.clone());
+            match (&was, &status.blocked) {
+                (None, Some(reason)) => self.warn(format!("follower {}: {reason}. New trades are not copied to it.", f.login)),
+                (Some(_), None) => self.warn(format!("follower {}: back within its loss limits; copying new trades again", f.login)),
+                _ => {}
+            }
+            self.risk.insert(f.account_id, status);
+        }
+    }
+
+    /// Panic button: closes every copy on every follower, cancels every
+    /// pending copy, and pauses copying until the copier is restarted.
+    /// Only copier-managed (`cpy:`-labelled) positions and orders are touched.
+    pub async fn panic(&mut self) {
+        self.paused = true;
+        let mut plan = Plan::default();
+        for p in self.book.all() {
+            plan.actions.push(Action::Close(planner::CloseOrder {
+                account_id: p.account_id,
+                position_id: p.position_id,
+                master_position_id: p.copied_from().unwrap_or_default(),
+                volume: p.volume,
+                full: true,
+            }));
+        }
+        for o in self.book.all_orders() {
+            plan.actions.push(Action::CancelPending(planner::CancelPending {
+                account_id: o.account_id,
+                order_id: o.order_id,
+                master_position_id: o.copied_from().unwrap_or_default(),
+            }));
+        }
+        self.warn(format!("PANIC: closing {} copied position(s)/order(s) and pausing copying until restart", plan.actions.len()));
+        self.execute(plan).await;
     }
 
     fn order_view(&self, o: &OrderSnapshot, position_id: Option<i64>) -> OrderView {
@@ -507,6 +608,9 @@ impl Engine {
                 spec: name.and_then(|n| self.catalog.id_by_name(f.account_id, n)).and_then(|id| self.catalog.spec(f.account_id, id)),
                 linked: self.book.linked(f.account_id, master_position_id),
                 pending: self.book.pending_for(f.account_id, master_position_id),
+                blocked: if self.paused { Some(PAUSED_REASON) } else { self.risk.get(&f.account_id).and_then(|r| r.blocked.as_deref()) },
+                open_positions: self.book.all().filter(|p| p.account_id == f.account_id).count()
+                    + self.book.all_orders().filter(|o| o.account_id == f.account_id).count(),
             })
             .collect()
     }

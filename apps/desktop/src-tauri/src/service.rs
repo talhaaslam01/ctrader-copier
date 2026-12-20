@@ -134,6 +134,7 @@ struct State {
     next_id: u64,
     snapshot: EngineSnapshot,
     stop: Option<oneshot::Sender<()>>,
+    commands: Option<runner::CommandSender>,
     sign_in: Option<mpsc::Sender<String>>,
 }
 
@@ -175,6 +176,7 @@ impl CopierService {
             next_id,
             snapshot: EngineSnapshot::default(),
             stop: None,
+            commands: None,
             sign_in: None,
         };
         Self { data_dir, sink, state: Arc::new(Mutex::new(state)) }
@@ -469,7 +471,11 @@ impl CopierService {
 
         let handle = runner::spawn_supervised(engine, events, connector, Some(snap_tx));
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
-        self.state.lock().unwrap().stop = Some(stop_tx);
+        {
+            let mut st = self.state.lock().unwrap();
+            st.stop = Some(stop_tx);
+            st.commands = Some(handle.commands());
+        }
         let svc = self.clone();
         tokio::spawn(async move {
             let result = handle
@@ -477,13 +483,24 @@ impl CopierService {
                     let _ = stop_rx.await;
                 })
                 .await;
-            svc.state.lock().unwrap().stop = None;
+            {
+                let mut st = svc.state.lock().unwrap();
+                st.stop = None;
+                st.commands = None;
+            }
             let error = result.err().map(|e| format!("copier stopped: {e}"));
             if let Some(e) = &error {
                 svc.push_activity(EngineEvent::Warning { message: e.clone() });
             }
             svc.set_status(CopierStatus::stopped(error));
         });
+    }
+
+    /// Panic button: closes every copy, cancels pending copies and pauses
+    /// copying (in dry-run this is simulated like everything else).
+    pub fn panic(&self) -> Res<()> {
+        let commands = self.state.lock().unwrap().commands.clone().ok_or("the copier is not running")?;
+        commands.send(runner::Command::Panic).map_err(|_| "the copier is not running".to_owned())
     }
 
     /// Asks the copier to stop; the status becomes `stopped` once it has.
@@ -692,6 +709,12 @@ mod tests {
         let json = serde_json::to_string(&overview).unwrap();
         assert!(json.contains("\"expiresAtMs\":1800000000000"), "{json}");
         assert!(!json.contains("secret"), "tokens must never be sent to the UI");
+    }
+
+    #[test]
+    fn panic_needs_a_running_copier() {
+        let (svc, _rec, _dir) = service();
+        assert!(svc.panic().unwrap_err().contains("not running"));
     }
 
     #[test]

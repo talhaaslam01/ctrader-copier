@@ -52,6 +52,7 @@ pub fn run() {
             commands::save_settings,
             commands::start_copier,
             commands::stop_copier,
+            commands::panic_copier,
             commands::status,
             commands::snapshot,
             commands::activity,

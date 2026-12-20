@@ -70,6 +70,7 @@ export interface CopierContextValue extends State {
   saveSettings(settings: CopierSettings): Promise<void>;
   start(live?: boolean, confirmLogin?: number): Promise<void>;
   stop(): Promise<void>;
+  panic(): Promise<void>;
 }
 
 const Ctx = createContext<CopierContextValue | null>(null);
@@ -127,6 +128,9 @@ export function CopierProvider({ backend, children }: { backend: Backend; childr
       },
       async stop() {
         dispatch({ type: 'status', status: await backend.stop() });
+      },
+      async panic() {
+        await backend.panic();
       },
     }),
     [state, backend, refreshOverview, refreshAccounts],

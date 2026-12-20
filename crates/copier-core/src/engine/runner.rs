@@ -41,9 +41,22 @@ fn needs_token_refresh(e: &Error) -> bool {
     }
 }
 
+/// Commands for a running engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    /// Close all copies, cancel pending copies, pause copying.
+    Panic,
+}
+
+pub type CommandSender = mpsc::UnboundedSender<Command>;
+
+/// How often follower balances/equity are re-read for the loss guards.
+pub const RISK_REFRESH: Duration = Duration::from_secs(15);
+
 /// Handle to a running engine.
 pub struct RunnerHandle {
     cancel: CancellationToken,
+    commands: CommandSender,
     task: JoinHandle<Result<()>>,
 }
 
@@ -51,6 +64,11 @@ impl RunnerHandle {
     /// Asks the engine to stop after the event it is processing.
     pub fn stop(&self) {
         self.cancel.cancel();
+    }
+
+    /// A sender for commands (e.g. the panic button) that outlives the handle.
+    pub fn commands(&self) -> CommandSender {
+        self.commands.clone()
     }
 
     pub fn is_finished(&self) -> bool {
@@ -91,6 +109,7 @@ pub fn spawn_supervised(
 ) -> RunnerHandle {
     let cancel = CancellationToken::new();
     let token = cancel.clone();
+    let (commands, mut command_rx) = mpsc::unbounded_channel();
     let task = tokio::spawn(async move {
         let publish = |engine: &Engine| {
             if let Some(tx) = &snapshots {
@@ -103,11 +122,24 @@ pub fn spawn_supervised(
             }
         };
         publish(&engine);
+        let mut risk_tick = tokio::time::interval_at(tokio::time::Instant::now() + RISK_REFRESH, RISK_REFRESH);
         loop {
             // Run until stopped or the connection fails.
             let failure = loop {
                 let event = tokio::select! {
                     _ = token.cancelled() => return Ok(()),
+                    Some(cmd) = command_rx.recv() => {
+                        match cmd {
+                            Command::Panic => engine.panic().await,
+                        }
+                        publish(&engine);
+                        continue;
+                    }
+                    _ = risk_tick.tick() => {
+                        engine.refresh_risk().await;
+                        publish(&engine);
+                        continue;
+                    }
                     ev = events.recv() => ev,
                 };
                 let Some(event) = event else { break Error::ConnectionClosed };
@@ -155,7 +187,7 @@ pub fn spawn_supervised(
             }
         }
     });
-    RunnerHandle { cancel, task }
+    RunnerHandle { cancel, commands, task }
 }
 
 /// Spawns the engine. After every processed event the latest positions are
@@ -167,6 +199,7 @@ pub fn spawn(
 ) -> RunnerHandle {
     let cancel = CancellationToken::new();
     let token = cancel.clone();
+    let (commands, mut command_rx) = mpsc::unbounded_channel();
     let task = tokio::spawn(async move {
         let publish = |engine: &Engine| {
             if let Some(tx) = &snapshots {
@@ -182,11 +215,18 @@ pub fn spawn(
         loop {
             let event = tokio::select! {
                 _ = token.cancelled() => return Ok(()),
+                Some(cmd) = command_rx.recv() => {
+                    match cmd {
+                        Command::Panic => engine.panic().await,
+                    }
+                    publish(&engine);
+                    continue;
+                }
                 ev = events.recv() => ev.ok_or(Error::ConnectionClosed)?,
             };
             engine.handle(event).await?;
             publish(&engine);
         }
     });
-    RunnerHandle { cancel, task }
+    RunnerHandle { cancel, commands, task }
 }

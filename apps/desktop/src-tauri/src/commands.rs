@@ -68,6 +68,12 @@ pub async fn start_copier(svc: State<'_, CopierService>, live: bool, confirm_log
     svc.inner().clone().start(live, confirm_login).await
 }
 
+/// Closes all copies, cancels pending copies and pauses copying.
+#[tauri::command]
+pub fn panic_copier(svc: State<'_, CopierService>) -> Res<()> {
+    svc.panic()
+}
+
 #[tauri::command]
 pub fn stop_copier(svc: State<'_, CopierService>) -> CopierStatus {
     svc.stop()

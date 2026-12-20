@@ -22,6 +22,27 @@ pub struct FollowerView<'a> {
     pub linked: Vec<&'a PositionSnapshot>,
     /// Follower pending orders copying the master position's pending order.
     pub pending: Vec<&'a OrderSnapshot>,
+    /// Why new copies to this follower are blocked (loss guard, panic), if they are.
+    pub blocked: Option<&'a str>,
+    /// Open copies (positions + pending orders) on this follower, for `max_open_positions`.
+    pub open_positions: usize,
+}
+
+/// New exposure (new copies, added volume, new pending orders) is refused when
+/// a guard is active or the position cap is reached. Closes and SL/TP updates
+/// always go through.
+fn new_exposure_blocked(plan: &mut Plan, f: &FollowerView<'_>, mid: i64) -> bool {
+    if let Some(reason) = f.blocked {
+        plan.notice(f, mid, NoticeKind::Skipped, reason.to_owned());
+        return true;
+    }
+    if let Some(max) = f.settings.max_open_positions
+        && f.open_positions >= max as usize
+    {
+        plan.notice(f, mid, NoticeKind::Skipped, format!("max open positions ({max}) reached"));
+        return true;
+    }
+    false
 }
 
 /// Open a follower position (market-range order).
@@ -177,11 +198,17 @@ pub fn plan(change: &MasterChange, followers: &[FollowerView<'_>]) -> Plan {
                 {
                     continue;
                 }
+                if new_exposure_blocked(&mut plan, f, position.position_id) {
+                    continue;
+                }
                 plan_open(&mut plan, f, position, position.volume, *fill_price);
             }
             // Added volume is copied as a separate follower position linked to
             // the same master position; closes and amendments cover all of them.
             MasterChange::Increased { position, added, fill_price } => {
+                if new_exposure_blocked(&mut plan, f, position.position_id) {
+                    continue;
+                }
                 plan_open(&mut plan, f, position, *added, *fill_price);
             }
             MasterChange::Reduced { position, cause: CloseCause::Offline, .. } => {
@@ -222,6 +249,9 @@ pub fn plan_order(change: &OrderChange, followers: &[FollowerView<'_>]) -> Plan 
         };
         match change {
             OrderChange::Placed(o) => {
+                if new_exposure_blocked(&mut plan, f, mid) {
+                    continue;
+                }
                 if let Some(order) = pending_order(&mut plan, f, o, mid, None) {
                     plan.actions.push(Action::PlacePending(order));
                 }
@@ -583,7 +613,7 @@ mod tests {
     }
 
     fn view<'a>(settings: &'a FollowerSettings, spec: &'a SymbolSpec, linked: Vec<&'a PositionSnapshot>) -> FollowerView<'a> {
-        FollowerView { account_id: F, settings, master_spec: Some(spec), symbol_name: Some("EURUSD"), spec: Some(spec), linked, pending: vec![] }
+        FollowerView { account_id: F, settings, master_spec: Some(spec), symbol_name: Some("EURUSD"), spec: Some(spec), linked, pending: vec![], blocked: None, open_positions: 0 }
     }
 
     fn opened(position: PositionSnapshot, fill: f64) -> MasterChange {
@@ -1007,6 +1037,38 @@ mod tests {
         // Follower's own TP level already took it to 0.50 → nothing (no double close).
         let f = follower_pos(LOT / 2, 1.1, Protection::default());
         assert!(plan(&change, &[view(&s, &spec, vec![&f])]).actions.is_empty());
+    }
+
+    #[test]
+    fn guards_block_new_exposure_but_not_closes() {
+        let spec = eurusd();
+        let s = FollowerSettings::new(7);
+        let mut blocked = view(&s, &spec, vec![]);
+        blocked.blocked = Some("daily loss guard: equity 95,900.00 …");
+        let p = plan(&opened(master(), 1.1), &[blocked.clone()]);
+        assert!(p.actions.is_empty());
+        assert!(p.notices[0].message.starts_with("daily loss guard"));
+        assert!(plan_order(&OrderChange::Placed(master_order(1.095)), &[blocked]).actions.is_empty());
+
+        // Closing an existing copy still happens while blocked.
+        let f = follower_pos(LOT, 1.1, Protection::default());
+        let mut v = view(&s, &spec, vec![&f]);
+        v.blocked = Some("max loss guard");
+        let p = plan(&MasterChange::Closed { position: master(), cause: CloseCause::Manual }, &[v]);
+        assert!(matches!(p.actions.as_slice(), [Action::Close(_)]));
+    }
+
+    #[test]
+    fn max_open_positions_cap() {
+        let spec = eurusd();
+        let mut s = FollowerSettings::new(7);
+        s.max_open_positions = Some(2);
+        let mut v = view(&s, &spec, vec![]);
+        v.open_positions = 2;
+        let p = plan(&opened(master(), 1.1), &[v.clone()]);
+        assert!(p.notices[0].message.contains("max open positions (2)"));
+        v.open_positions = 1;
+        assert_eq!(plan(&opened(master(), 1.1), &[v]).actions.len(), 1);
     }
 
     #[test]

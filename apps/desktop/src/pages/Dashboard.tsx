@@ -5,6 +5,7 @@ import { ActivityList } from '../components/ActivityList';
 import { CopierControl } from '../components/CopierControl';
 import { InfoNote } from '../components/InfoNote';
 import { PageHeader } from '../components/PageHeader';
+import { RiskMeters } from '../components/RiskMeters';
 import { StatCard } from '../components/StatCard';
 import { accountName } from '../lib/accounts';
 import { averageLatency } from '../lib/format';
@@ -73,6 +74,8 @@ export function Dashboard() {
           <StatCard label="Actions" value={actions} icon={<IconListCheck size={18} stroke={1.7} />} hint="Orders sent or simulated" />
           <StatCard label="Copy latency" value={latency != null ? `${latency} ms` : '—'} icon={<IconClockHour4 size={18} stroke={1.7} />} hint="Master fill → follower fill" />
         </SimpleGrid>
+
+        <RiskMeters risk={snapshot.risk} />
 
         <div>
           <Group justify="space-between" mb="sm">

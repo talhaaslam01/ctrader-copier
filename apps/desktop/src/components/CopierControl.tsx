@@ -1,7 +1,7 @@
-import { Alert, Button, Card, Group, Stack, Text, Title } from '@mantine/core';
+import { Alert, Button, Card, Group, List, Modal, Stack, Text, Title } from '@mantine/core';
 import { useInterval } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
-import { IconAlertTriangle, IconBolt, IconPlayerPlay, IconPlayerStop } from '@tabler/icons-react';
+import { IconAlertOctagon, IconAlertTriangle, IconBolt, IconPlayerPlay, IconPlayerStop } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { errorMessage } from '../api/backend';
 import { accountText } from '../lib/accounts';
@@ -11,8 +11,9 @@ import { GoLiveModal } from './GoLiveModal';
 
 /** Start/stop the copier. Dry run is the normal start; live needs confirmation. */
 export function CopierControl() {
-  const { status, overview, start, stop } = useCopier();
+  const { status, overview, start, stop, panic, snapshot } = useCopier();
   const [liveOpen, setLiveOpen] = useState(false);
+  const [panicOpen, setPanicOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(Date.now());
   const ticker = useInterval(() => setNow(Date.now()), 1000);
@@ -63,6 +64,11 @@ export function CopierControl() {
           <Text size="sm" c="dimmed">
             {look.description} {detail}
           </Text>
+          {running && snapshot.paused && (
+            <Text size="sm" c="red" fw={500} data-testid="paused-note">
+              Paused by the panic button: new trades are not copied. Stop and start the copier to resume.
+            </Text>
+          )}
         </Stack>
 
         <Group gap="sm" wrap="nowrap">
@@ -76,9 +82,16 @@ export function CopierControl() {
               </Button>
             </>
           ) : (
-            <Button variant="default" leftSection={<IconPlayerStop size={16} />} onClick={() => run(stop)} loading={busy || status.state === 'starting'}>
-              Stop
-            </Button>
+            <>
+              {running && !snapshot.paused && (
+                <Button color="red" variant="light" leftSection={<IconAlertOctagon size={16} />} onClick={() => setPanicOpen(true)}>
+                  Panic
+                </Button>
+              )}
+              <Button variant="default" leftSection={<IconPlayerStop size={16} />} onClick={() => run(stop)} loading={busy || status.state === 'starting'}>
+                Stop
+              </Button>
+            </>
           )}
         </Group>
       </Group>
@@ -88,6 +101,37 @@ export function CopierControl() {
           {status.error}
         </Alert>
       )}
+
+      <Modal opened={panicOpen} onClose={() => setPanicOpen(false)} title={<Text fw={600}>Close all copies?</Text>} centered radius="lg">
+        <Stack>
+          <List size="sm" spacing={4}>
+            <List.Item>Every position the copier opened on the followers is closed.</List.Item>
+            <List.Item>Every pending order it placed on the followers is cancelled.</List.Item>
+            <List.Item>No new trades are copied until you stop and start the copier.</List.Item>
+            <List.Item>Your own manual trades on the followers and the master are not touched.</List.Item>
+          </List>
+          {status.mode !== 'live' && (
+            <Text size="sm" c="dimmed">
+              The copier is in dry run, so this is simulated too.
+            </Text>
+          )}
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setPanicOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              color="red"
+              leftSection={<IconAlertOctagon size={16} />}
+              onClick={async () => {
+                setPanicOpen(false);
+                await run(panic);
+              }}
+            >
+              Close all copies
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
 
       {settings && (
         <GoLiveModal

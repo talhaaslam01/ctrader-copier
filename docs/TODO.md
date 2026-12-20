@@ -12,6 +12,7 @@ Remaining work after the desktop app's first version (updated 2026-12-20). Spec:
   - [ ] Advanced TP levels: confirm whether `advancedTakeProfit` includes the final TP or only the extra levels.
   - [ ] Pending orders: a new master limit/stop order arrives as `ORDER_ACCEPTED` with `positionId` already set (copies are labelled with it); edits arrive as `ORDER_REPLACED`; a fill arrives as `ORDER_FILLED` with the opened position.
   - [ ] Follower pending copies echo the `cpy:` label on their orders.
+  - [ ] Loss guards: compare the dashboard's equity, start-of-day balance and limit floors with FTMO's account metrics.
 - [ ] Fix whatever differs, then merge `feat/connectivity` → `feat/copy-engine` → `feat/gui` into `main`.
 
 ## 3. Pending orders (done on `feat/pending-orders`, pending real-market validation)
@@ -34,12 +35,14 @@ Remaining work after the desktop app's first version (updated 2026-12-20). Spec:
 - [x] The desktop app saves its activity log to `activity.jsonl` and reloads it on startup.
 - [ ] SQLite database for trade history and latency samples (moved to step 6 together with history/stats).
 
-## 5. Risk guards
+## 5. Risk guards (done on `feat/risk-guards`)
 
-- [ ] Daily loss guard and max loss guard per follower (limit %, buffer, reset time configurable); stop copying new trades when hit.
-- [ ] Max open positions per follower.
-- [ ] Panic button: close all follower positions, cancel follower pending orders, pause copying (with confirmation).
-- [ ] Risk meters in the GUI (share of daily/max loss used, balance and equity).
+- [x] Daily and max loss guards per follower, FTMO 2-step defaults (5% daily from the start-of-day balance, 10% max, of `account_size`), 1% buffer, day resets at midnight Prague time (EU DST rules, `risk.rs`). Stops copying new trades; closes and SL/TP updates still go through.
+- [x] Equity = balance + unrealized P/L; start-of-day balance from the first close of the day; refreshed every 15 s.
+- [x] Max open positions per follower.
+- [x] Panic button: closes copier-managed follower positions, cancels pending copies, pauses copying until restart (with confirmation; simulated in dry run).
+- [x] Risk meters on the dashboard.
+- [x] Disabling a limit/slippage/missed-trade setting now persists (`"off"` in copier.toml).
 
 ## 6. Desktop app (remaining)
 

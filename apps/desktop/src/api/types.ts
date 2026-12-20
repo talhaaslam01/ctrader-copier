@@ -39,6 +39,14 @@ export interface FollowerSettings {
   /** Copy a trade the master opened while the copier was offline only within this many pips. */
   missed_trade_max_pips: number | null;
   max_lots: number | null;
+  /** FTMO account size for the loss limits; null = balance when the copier starts. */
+  account_size: number | null;
+  /** % of account size; null = off. */
+  daily_loss_limit_pct: number | null;
+  max_loss_limit_pct: number | null;
+  /** Stop copying new trades this many % before a limit. */
+  loss_guard_buffer_pct: number;
+  max_open_positions: number | null;
   symbols: string[] | null;
 }
 
@@ -136,13 +144,31 @@ export interface OrderView {
   positionId: number | null;
 }
 
+export interface RiskView {
+  login: number;
+  balance: number;
+  equity: number;
+  dayStartBalance: number;
+  accountSize: number;
+  dailyFloor: number | null;
+  maxFloor: number | null;
+  /** Share of the allowance used, in percent (100 = limit reached). */
+  dailyUsedPct: number | null;
+  maxUsedPct: number | null;
+  /** Why new copies are blocked, if they are. */
+  blocked: string | null;
+}
+
 export interface EngineSnapshot {
   mode: Mode;
   master: PositionView[];
   followers: PositionView[];
   masterOrders: OrderView[];
   followerOrders: OrderView[];
+  risk: RiskView[];
+  /** The panic button was used; no new copies until restart. */
+  paused: boolean;
 }
 
 export const STOPPED: CopierStatus = { state: 'stopped', mode: null, error: null, startedAtMs: null };
-export const EMPTY_SNAPSHOT: EngineSnapshot = { mode: 'dryRun', master: [], followers: [], masterOrders: [], followerOrders: [] };
+export const EMPTY_SNAPSHOT: EngineSnapshot = { mode: 'dryRun', master: [], followers: [], masterOrders: [], followerOrders: [], risk: [], paused: false };

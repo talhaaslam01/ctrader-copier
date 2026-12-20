@@ -33,6 +33,8 @@ export interface Backend {
   /** Dry-run unless `live` is true and `confirmLogin` is the master login. */
   start(live: boolean, confirmLogin?: number): Promise<CopierStatus>;
   stop(): Promise<CopierStatus>;
+  /** Close all copies, cancel pending copies and pause copying. */
+  panic(): Promise<void>;
   status(): Promise<CopierStatus>;
   snapshot(): Promise<EngineSnapshot>;
   activity(): Promise<ActivityEntry[]>;

@@ -42,8 +42,8 @@ const ACCOUNTS: AccountSummary[] = [
 const SETTINGS: CopierSettings = {
   master: MASTER,
   followers: [
-    { login: FOLLOWER_A, enabled: true, multiplier: 1, sl_tp_mode: 'relative', max_slippage_pips: 3, missed_trade_max_pips: 3, max_lots: null, symbols: null },
-    { login: FOLLOWER_B, enabled: true, multiplier: 2, sl_tp_mode: 'absolute', max_slippage_pips: 2, missed_trade_max_pips: 5, max_lots: 1.5, symbols: ['EURUSD', 'XAUUSD', 'US30'] },
+    { login: FOLLOWER_A, enabled: true, multiplier: 1, sl_tp_mode: 'relative', max_slippage_pips: 3, missed_trade_max_pips: 3, max_lots: null, account_size: 100000, daily_loss_limit_pct: 5, max_loss_limit_pct: 10, loss_guard_buffer_pct: 1, max_open_positions: null, symbols: null },
+    { login: FOLLOWER_B, enabled: true, multiplier: 2, sl_tp_mode: 'absolute', max_slippage_pips: 2, missed_trade_max_pips: 5, max_lots: 1.5, account_size: 200000, daily_loss_limit_pct: 5, max_loss_limit_pct: 10, loss_guard_buffer_pct: 1, max_open_positions: 5, symbols: ['EURUSD', 'XAUUSD', 'US30'] },
   ],
   names: { [MASTER]: 'FTMO 10k Challenge', [FOLLOWER_A]: 'Funded 100k' },
 };
@@ -199,8 +199,26 @@ export function createMockBackend(opts: MockOptions = {}): Backend {
     status = s;
     listeners.forEach((l) => l.status?.(s));
   };
+  let paused = false;
+  const risk = (): EngineSnapshot['risk'] => [
+    { login: FOLLOWER_A, balance: 100000, equity: 98760.4, dayStartBalance: 100000, accountSize: 100000, dailyFloor: 95000, maxFloor: 90000, dailyUsedPct: 24.8, maxUsedPct: 12.4, blocked: null },
+    {
+      login: FOLLOWER_B,
+      balance: 200000,
+      equity: 191400,
+      dayStartBalance: 200000,
+      accountSize: 200000,
+      dailyFloor: 190000,
+      maxFloor: 180000,
+      dailyUsedPct: 86,
+      maxUsedPct: 43,
+      blocked: 'daily loss guard: equity 191400.00 is within 1% of the 5% daily loss limit (floor 190000.00)',
+    },
+  ];
   const publish = (mode: Mode) => {
     snapshot = {
+      risk: status.state === 'running' ? risk() : [],
+      paused,
       mode,
       master: structuredClone(sim.master),
       followers: structuredClone(sim.followers),
@@ -286,9 +304,20 @@ export function createMockBackend(opts: MockOptions = {}): Backend {
       }
       return status;
     },
+    async panic() {
+      if (status.state !== 'running') throw 'the copier is not running';
+      if (timer) clearInterval(timer);
+      timer = null;
+      paused = true;
+      const n = sim.followers.length + sim.followerOrders.length;
+      sim = { ...sim, followers: [], followerOrders: [] };
+      push({ type: 'warning', message: `PANIC: closing ${n} copied position(s)/order(s) and pausing copying until restart` });
+      publish(status.mode ?? 'dryRun');
+    },
     async stop() {
       if (timer) clearInterval(timer);
       timer = null;
+      paused = false;
       sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: 1 };
       snapshot = EMPTY_SNAPSHOT;
       listeners.forEach((l) => l.snapshot?.(snapshot));

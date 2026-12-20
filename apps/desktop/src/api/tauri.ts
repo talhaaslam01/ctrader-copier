@@ -24,6 +24,7 @@ export const tauriBackend: Backend = {
   saveSettings: (settings) => invoke('save_settings', { settings }),
   start: (live, confirmLogin) => invoke('start_copier', { live, confirmLogin: confirmLogin ?? null }),
   stop: () => invoke('stop_copier'),
+  panic: () => invoke('panic_copier'),
   status: () => invoke('status'),
   snapshot: () => invoke('snapshot'),
   activity: () => invoke('activity'),

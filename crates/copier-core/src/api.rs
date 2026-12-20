@@ -121,6 +121,31 @@ impl Client {
         Ok(res.tick_data.first().map(|t| crate::copy::from_relative_units(t.tick)))
     }
 
+    /// Sum of the open positions' net unrealized P/L (deposit currency).
+    pub async fn unrealized_pnl(&self, account_id: i64) -> Result<f64> {
+        let res: proto::ProtoOaGetPositionUnrealizedPnLRes = self
+            .request(proto::ProtoOaGetPositionUnrealizedPnLReq { ctid_trader_account_id: account_id, ..Default::default() })
+            .await?;
+        let total: i64 = res.position_unrealized_pn_l.iter().map(|p| p.net_unrealized_pn_l).sum();
+        Ok(money(total, Some(res.money_digits)))
+    }
+
+    /// Balance at `since_ms`, worked out from the first position closed after
+    /// it (balance after that close minus its P/L). `current_balance` if
+    /// nothing was closed since.
+    pub async fn balance_since(&self, account_id: i64, since_ms: i64, current_balance: f64) -> Result<f64> {
+        let res: proto::ProtoOaDealListRes = self
+            .request(proto::ProtoOaDealListReq {
+                ctid_trader_account_id: account_id,
+                from_timestamp: Some(since_ms),
+                to_timestamp: Some(crate::auth::unix_now() * 1000 + 60_000),
+                max_rows: Some(1000),
+                ..Default::default()
+            })
+            .await?;
+        Ok(balance_before_first_close(&res.deal).unwrap_or(current_balance))
+    }
+
     /// Open positions and pending orders.
     pub async fn reconcile(&self, account_id: i64) -> Result<proto::ProtoOaReconcileRes> {
         self.request(proto::ProtoOaReconcileReq { ctid_trader_account_id: account_id, ..Default::default() })
@@ -178,9 +203,37 @@ impl Client {
     }
 }
 
+/// Balance just before the earliest closing deal in `deals`.
+fn balance_before_first_close(deals: &[proto::ProtoOaDeal]) -> Option<f64> {
+    let first = deals.iter().filter(|d| d.close_position_detail.is_some()).min_by_key(|d| d.execution_timestamp)?;
+    let c = first.close_position_detail.as_ref()?;
+    let pnl = c.gross_profit + c.swap + c.commission + c.pnl_conversion_fee.unwrap_or(0);
+    Some(money(c.balance - pnl, c.money_digits))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn balance_before_the_first_close_of_the_day() {
+        let deal = |t: i64, balance: i64, gross: i64, commission: i64| proto::ProtoOaDeal {
+            execution_timestamp: t,
+            close_position_detail: Some(proto::ProtoOaClosePositionDetail {
+                balance,
+                gross_profit: gross,
+                commission,
+                money_digits: Some(2),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let opening = proto::ProtoOaDeal { execution_timestamp: 1, ..Default::default() };
+        // Earliest close: balance after 1,015.00 = before + 20.00 profit - 5.00 commission → 1,000.00 before.
+        let deals = vec![deal(30, 99_000, -1_500, 0), opening, deal(20, 101_500, 2_000, -500)];
+        assert_eq!(balance_before_first_close(&deals), Some(1_000.0));
+        assert_eq!(balance_before_first_close(&[]), None);
+    }
 
     #[test]
     fn money_uses_money_digits() {

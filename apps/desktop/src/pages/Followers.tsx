@@ -41,6 +41,11 @@ interface FollowerForm {
   maxSlippage: number | string;
   missedMax: number | string;
   maxLots: number | string;
+  accountSize: number | string;
+  dailyPct: number | string;
+  maxPct: number | string;
+  bufferPct: number | string;
+  maxPositions: number | string;
   symbols: string[];
 }
 
@@ -70,6 +75,11 @@ export function toFormValues(settings: CopierSettings | null): FormValues {
       maxSlippage: f.max_slippage_pips ?? '',
       missedMax: f.missed_trade_max_pips ?? '',
       maxLots: f.max_lots ?? '',
+      accountSize: f.account_size ?? '',
+      dailyPct: f.daily_loss_limit_pct ?? '',
+      maxPct: f.max_loss_limit_pct ?? '',
+      bufferPct: f.loss_guard_buffer_pct,
+      maxPositions: f.max_open_positions ?? '',
       symbols: f.symbols ?? [],
     })),
     otherNames: Object.fromEntries(Object.entries(names).filter(([login]) => !shown.has(login))),
@@ -94,6 +104,11 @@ export function toSettings(values: FormValues): CopierSettings {
       max_slippage_pips: blank(f.maxSlippage) ? null : Number(f.maxSlippage),
       missed_trade_max_pips: blank(f.missedMax) ? null : Number(f.missedMax),
       max_lots: blank(f.maxLots) ? null : Number(f.maxLots),
+      account_size: blank(f.accountSize) ? null : Number(f.accountSize),
+      daily_loss_limit_pct: blank(f.dailyPct) ? null : Number(f.dailyPct),
+      max_loss_limit_pct: blank(f.maxPct) ? null : Number(f.maxPct),
+      loss_guard_buffer_pct: blank(f.bufferPct) ? 0 : Number(f.bufferPct),
+      max_open_positions: blank(f.maxPositions) ? null : Number(f.maxPositions),
       symbols: f.symbols.length ? f.symbols.map((s) => s.trim().toUpperCase()).filter(Boolean) : null,
     })),
     names,
@@ -101,7 +116,22 @@ export function toSettings(values: FormValues): CopierSettings {
 }
 
 function newFollower(login: number, name: string): FollowerForm {
-  return { login, name, enabled: true, multiplier: 1, slTpMode: 'relative', maxSlippage: 3, missedMax: 3, maxLots: '', symbols: [] };
+  return {
+    login,
+    name,
+    enabled: true,
+    multiplier: 1,
+    slTpMode: 'relative',
+    maxSlippage: 3,
+    missedMax: 3,
+    maxLots: '',
+    accountSize: '',
+    dailyPct: 5,
+    maxPct: 10,
+    bufferPct: 1,
+    maxPositions: '',
+    symbols: [],
+  };
 }
 
 function AccountHeader({ login, name, account }: { login: number; name: string; account?: AccountSummary }) {
@@ -136,6 +166,11 @@ export function Followers() {
         maxSlippage: (v) => (blank(v) || Number(v) >= 0 ? null : 'Cannot be negative'),
         missedMax: (v) => (blank(v) || Number(v) >= 0 ? null : 'Cannot be negative'),
         maxLots: (v) => (blank(v) || Number(v) > 0 ? null : 'Must be greater than 0'),
+        accountSize: (v) => (blank(v) || Number(v) > 0 ? null : 'Must be greater than 0'),
+        dailyPct: (v) => (blank(v) || (Number(v) > 0 && Number(v) <= 100) ? null : 'Between 0 and 100'),
+        maxPct: (v) => (blank(v) || (Number(v) > 0 && Number(v) <= 100) ? null : 'Between 0 and 100'),
+        bufferPct: (v) => (blank(v) || Number(v) >= 0 ? null : 'Cannot be negative'),
+        maxPositions: (v) => (blank(v) || (Number.isInteger(Number(v)) && Number(v) >= 1) ? null : 'At least 1'),
         login: (v, values) => (String(v) === values.master ? 'The master cannot also be a follower' : null),
       },
     },
@@ -370,6 +405,21 @@ export function Followers() {
                 clearable
                 {...form.getInputProps(`followers.${i}.symbols`)}
               />
+            </SimpleGrid>
+
+            <Text fw={600} size="sm" mt="xl" mb={2}>
+              Loss limits (FTMO)
+            </Text>
+            <Text size="xs" c="dimmed" mb="sm">
+              New trades stop being copied to this account when its equity gets within the buffer of a limit. Closes and SL/TP changes still go through. The day
+              resets at midnight Prague time.
+            </Text>
+            <SimpleGrid cols={{ base: 1, sm: 2, lg: 5 }} spacing="md">
+              <NumberInput label="Account size" min={1} step={1000} thousandSeparator="," placeholder="Balance at start" {...form.getInputProps(`followers.${i}.accountSize`)} />
+              <NumberInput label="Daily loss limit" min={0} max={100} step={0.5} decimalScale={2} suffix=" %" placeholder="Off" {...form.getInputProps(`followers.${i}.dailyPct`)} />
+              <NumberInput label="Max loss limit" min={0} max={100} step={0.5} decimalScale={2} suffix=" %" placeholder="Off" {...form.getInputProps(`followers.${i}.maxPct`)} />
+              <NumberInput label="Safety buffer" min={0} step={0.25} decimalScale={2} suffix=" %" {...form.getInputProps(`followers.${i}.bufferPct`)} />
+              <NumberInput label="Max open positions" min={1} step={1} allowDecimal={false} placeholder="No cap" {...form.getInputProps(`followers.${i}.maxPositions`)} />
             </SimpleGrid>
           </Card>
         ))}

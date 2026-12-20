@@ -26,6 +26,9 @@ struct MockState {
     orders: HashMap<i64, Vec<proto::ProtoOaOrder>>,
     /// Latest tick price returned by the tick-data request.
     price: Option<f64>,
+    /// Balance and unrealized P/L per account, in cents (default 100,000.00 and 0).
+    balances: HashMap<i64, i64>,
+    pnl: HashMap<i64, i64>,
 }
 
 struct Mock {
@@ -94,6 +97,26 @@ fn spawn_mock_with_state(state: std::sync::Arc<std::sync::Mutex<MockState>>, rej
                     order: st.orders.get(&r.ctid_trader_account_id).cloned().unwrap_or_default(),
                     ..Default::default()
                 }, None)
+            } else if pt == proto::ProtoOaTraderReq::PAYLOAD_TYPE {
+                let r: proto::ProtoOaTraderReq = decode(&req).unwrap();
+                let balance = shared.lock().unwrap().balances.get(&r.ctid_trader_account_id).copied().unwrap_or(10_000_000);
+                envelope(&proto::ProtoOaTraderRes {
+                    ctid_trader_account_id: r.ctid_trader_account_id,
+                    trader: proto::ProtoOaTrader { ctid_trader_account_id: r.ctid_trader_account_id, balance, money_digits: Some(2), deposit_asset_id: 1, ..Default::default() },
+                    ..Default::default()
+                }, None)
+            } else if pt == proto::ProtoOaGetPositionUnrealizedPnLReq::PAYLOAD_TYPE {
+                let r: proto::ProtoOaGetPositionUnrealizedPnLReq = decode(&req).unwrap();
+                let pnl = shared.lock().unwrap().pnl.get(&r.ctid_trader_account_id).copied().unwrap_or(0);
+                envelope(&proto::ProtoOaGetPositionUnrealizedPnLRes {
+                    ctid_trader_account_id: r.ctid_trader_account_id,
+                    position_unrealized_pn_l: vec![proto::ProtoOaPositionUnrealizedPnL { position_id: 1, gross_unrealized_pn_l: pnl, net_unrealized_pn_l: pnl }],
+                    money_digits: 2,
+                    ..Default::default()
+                }, None)
+            } else if pt == proto::ProtoOaDealListReq::PAYLOAD_TYPE {
+                let r: proto::ProtoOaDealListReq = decode(&req).unwrap();
+                envelope(&proto::ProtoOaDealListRes { ctid_trader_account_id: r.ctid_trader_account_id, has_more: false, ..Default::default() }, None)
             } else if pt == proto::ProtoOaGetTickDataReq::PAYLOAD_TYPE {
                 let r: proto::ProtoOaGetTickDataReq = decode(&req).unwrap();
                 let price = shared.lock().unwrap().price;
@@ -692,4 +715,68 @@ async fn supervisor_refreshes_the_token_and_stops_if_that_is_refused() {
     let result = tokio::time::timeout(Duration::from_secs(10), handle.join()).await.unwrap();
     assert!(matches!(result, Err(copier_core::Error::Auth(_))), "{result:?}");
     assert_eq!(*refresh_calls.lock().unwrap(), vec![true], "tried exactly one token refresh");
+}
+
+
+#[tokio::test]
+async fn daily_loss_guard_stops_new_copies() {
+    let state: Shared<MockState> = Default::default();
+    // Follower: 100k balance, -4,200 floating → equity 95,800, below the 95k floor + 1k buffer.
+    state.lock().unwrap().pnl.insert(FOLLOWER, -420_000);
+    let (client, mut events, mut mock) = spawn_mock_with_state(state.clone(), false);
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::Live, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    let evs = drain(&mut out);
+    assert!(evs.iter().any(|e| matches!(e, EngineEvent::Warning { message } if message.contains("daily loss guard"))), "{evs:?}");
+    let snap = engine.snapshot();
+    assert_eq!(snap.risk.len(), 1);
+    assert_eq!((snap.risk[0].login, snap.risk[0].status.equity), (5_100_002, 95_800.0));
+    assert!((snap.risk[0].status.daily_used_pct.unwrap() - 84.0).abs() < 1e-9);
+
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, position(100, LOT, 1.1, None, None, None), None, Some((1.1, 1)))).unwrap();
+    settle(&mut engine, &mut events).await;
+    let evs = drain(&mut out);
+    assert!(evs.iter().any(|e| matches!(e, EngineEvent::Notice { message, .. } if message.contains("daily loss guard"))), "{evs:?}");
+    assert!(mock.trading.try_recv().is_err(), "no copy while the guard is active");
+
+    // Equity recovers: the guard clears on the next refresh and copying resumes.
+    state.lock().unwrap().pnl.insert(FOLLOWER, 0);
+    engine.refresh_risk().await;
+    assert!(drain(&mut out).iter().any(|e| matches!(e, EngineEvent::Warning { message } if message.contains("back within"))));
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, position(101, LOT, 1.1, None, None, None), None, Some((1.1, 1)))).unwrap();
+    settle(&mut engine, &mut events).await;
+    let _open: proto::ProtoOaNewOrderReq = decode(&next_trading(&mut mock).await).unwrap();
+}
+
+#[tokio::test]
+async fn panic_closes_all_copies_cancels_orders_and_pauses() {
+    let state: Shared<MockState> = Default::default();
+    {
+        let mut st = state.lock().unwrap();
+        st.positions.insert(MASTER, vec![position(50, LOT, 1.1, None, None, None)]);
+        st.positions.insert(FOLLOWER, vec![position(900, LOT, 1.1, None, None, Some("cpy:50")), position(901, LOT, 1.1, None, None, None)]);
+        st.orders.insert(MASTER, vec![limit_order(7, 100, 1.095, St::OrderStatusAccepted, None)]);
+        st.orders.insert(FOLLOWER, vec![limit_order(555, 9000, 1.095, St::OrderStatusAccepted, Some("cpy:100"))]);
+    }
+    let (client, events, mut mock) = spawn_mock_with_state(state.clone(), false);
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let engine = Engine::start(setup(Mode::Live, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    let (snap_tx, mut snaps) = tokio::sync::watch::channel(EngineSnapshot::default());
+    let handle = runner::spawn(engine, events, Some(snap_tx));
+
+    handle.commands().send(runner::Command::Panic).unwrap();
+    let mut requests = [next_trading(&mut mock).await, next_trading(&mut mock).await];
+    requests.sort_by_key(|r| r.payload_type);
+    let cancel: proto::ProtoOaCancelOrderReq = decode(requests.iter().find(|r| r.payload_type == proto::ProtoOaCancelOrderReq::PAYLOAD_TYPE).unwrap()).unwrap();
+    let close: proto::ProtoOaClosePositionReq = decode(requests.iter().find(|r| r.payload_type == proto::ProtoOaClosePositionReq::PAYLOAD_TYPE).unwrap()).unwrap();
+    assert_eq!((close.position_id, cancel.order_id), (900, 555), "only copier-managed copies; manual #901 untouched");
+    assert!(mock.trading.try_recv().is_err());
+    tokio::time::timeout(Duration::from_secs(2), snaps.wait_for(|s| s.paused)).await.unwrap().unwrap();
+    assert!(next_engine_event(&mut out, |e| matches!(e, EngineEvent::Warning { message } if message.starts_with("PANIC"))).await != EngineEvent::Reconnected { attempts: 0 });
+
+    // New master trades are no longer copied.
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, position(102, LOT, 1.1, None, None, None), None, Some((1.1, 1)))).unwrap();
+    next_engine_event(&mut out, |e| matches!(e, EngineEvent::Notice { message, .. } if message.contains("paused"))).await;
+    assert!(mock.trading.try_recv().is_err());
+    handle.stop();
 }
