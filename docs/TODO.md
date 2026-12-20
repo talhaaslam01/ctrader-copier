@@ -56,9 +56,10 @@ Remaining work after the desktop app's first version (updated 2026-12-20). Spec:
 
 ## 7. Windows build
 
-- [ ] Build on Windows (Rust MSVC toolchain + Node via fnm). Check that `aws-lc-rs` builds there.
-- [ ] `npm run tauri build` → installer (MSI/NSIS); test on a clean Windows user profile.
-- [ ] Optional: code signing.
+- [x] Builds on Windows (GitHub Actions `windows-latest`, ~5 min): `aws-lc-rs` builds fine with NASM set up.
+- [x] `tauri build` produces both installers: MSI (~6.5 MB) and NSIS setup.exe (~4.6 MB), uploaded as CI artifacts; release.yml publishes them on merge to `main`.
+- [ ] **User:** install on Windows and run through sign-in, accounts, dry run (the installer isn't code-signed, so SmartScreen will warn).
+- [ ] Optional: code signing (removes the SmartScreen warning; needs a certificate).
 
 ## Housekeeping
 
