@@ -89,10 +89,13 @@ The app keeps its credentials, token and `copier.toml` in the same data director
 ## Versions and releases
 
 - The version lives in the workspace `Cargo.toml` (the app, CLI and `package.json` follow it). Changes are recorded in [CHANGELOG.md](CHANGELOG.md).
-- To release: `scripts/bump-version.sh 0.2.0`, move the notes under the new heading in `CHANGELOG.md`, commit, and merge to `main`. GitHub Actions builds the portable Windows app and publishes release `v0.2.0` (zip + SHA-256) with those notes. Each version is released only once.
-- The Windows build is portable: extract the zip and run `cTrader Copier.exe`. Settings live in `%APPDATA%\ctrader-copier\data`, or in a `data` folder next to the exe if you create one (portable mode).
+- To release: `scripts/bump-version.sh 0.2.0`, move the notes under the new heading in `CHANGELOG.md`, commit, and merge to `main`. GitHub Actions builds the portable Windows and Linux apps and publishes release `v0.2.0` (zip, tar.gz, SHA-256 checksums) with those notes. Each version is released only once.
+- Releases are portable, no installer:
+  - **Windows:** extract the zip and run `cTrader Copier.exe`.
+  - **Linux / WSL:** extract the tar.gz and run `./ctrader-copier` (needs WebKitGTK 4.1; the WSL rendering fix is applied automatically).
+  - Settings live in the per-user data folder, or in a `data` folder next to the app if you create one (portable mode).
 - The app checks GitHub for a newer release once a day (and from Settings → About & updates) and offers the download.
-- CI runs on every push: clippy, all tests, the browser tests and a portable Windows build.
+- CI runs on every push: clippy, all tests, the browser tests, and portable Windows and Linux builds.
 
 ## Tests
 

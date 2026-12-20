@@ -85,7 +85,11 @@ pub fn run() {
         .setup(|app| {
             let data_dir = copier_core::config::data_dir()?;
             app.manage(CopierService::new(data_dir, Arc::new(TauriSink(app.handle().clone()))));
-            build_tray(app)?;
+            // No tray (missing appindicator library, or no system tray): run without it.
+            if let Err(e) = build_tray(app) {
+                eprintln!("tray icon unavailable: {e}");
+                app.state::<CloseToTray>().0.store(false, Ordering::Relaxed);
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

@@ -1,6 +1,6 @@
 # When code lands on main: if the version in Cargo.toml has no release yet,
-# build the portable Windows app and publish GitHub Release v<version> (zip +
-# SHA-256) with the matching CHANGELOG section as notes.
+# build the portable Windows (zip) and Linux (tar.gz) apps and publish GitHub
+# Release v<version> with checksums and the matching CHANGELOG section as notes.
 name: Release
 
 on:
@@ -44,8 +44,8 @@ jobs:
             echo "NOTES_EOF"
           } >> "$GITHUB_OUTPUT"
 
-  release:
-    name: Build and publish (Windows)
+  windows:
+    name: Build (Windows)
     needs: version
     if: needs.version.outputs.released == 'false'
     runs-on: windows-latest
@@ -59,21 +59,62 @@ jobs:
           node-version-file: apps/desktop/.node-version
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
-
-      - name: Install frontend dependencies
+      - name: Build app (portable)
         working-directory: apps/desktop
-        run: npm ci
-
-      - name: Build app (portable, no installer)
-        working-directory: apps/desktop
-        run: npx tauri build
-
+        run: |
+          npm ci
+          npx tauri build
       - name: Package portable zip
         shell: pwsh
         run: ./scripts/package-portable.ps1 -Version ${{ needs.version.outputs.version }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist-portable/*.zip*
+          if-no-files-found: error
 
-      - name: Publish GitHub release
-        shell: bash
+  linux:
+    name: Build (Linux)
+    needs: version
+    if: needs.version.outputs.released == 'false'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: apps/desktop/.node-version
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Build app (portable)
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npx tauri build
+      - name: Package portable tarball
+        run: scripts/package-portable-linux.sh ${{ needs.version.outputs.version }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist-portable/*.tar.gz*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: [version, windows, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
@@ -81,9 +122,11 @@ jobs:
         run: |
           {
             printf '%s\n\n' "$NOTES"
-            echo "**Download:** \`cTrader-Copier-$VERSION-portable-windows-x64.zip\`. Extract it and run \`cTrader Copier.exe\` (see README.txt inside)."
+            echo "### Downloads"
+            echo "- **Windows:** \`cTrader-Copier-$VERSION-portable-windows-x64.zip\`. Extract and run \`cTrader Copier.exe\`."
+            echo "- **Linux / WSL:** \`cTrader-Copier-$VERSION-portable-linux-x64.tar.gz\`. Extract and run \`./ctrader-copier\` (needs WebKitGTK 4.1)."
             echo
-            echo "The copier starts in dry run; live copying needs \"Go live\" and the master login."
+            echo "Each archive has a README and a \`.sha256\` checksum. The copier starts in dry run; live copying needs \"Go live\" and the master login."
           } > notes.md
-          gh release create "v$VERSION" dist-portable/*.zip dist-portable/*.sha256 \
-            --title "cTrader Copier v$VERSION" --notes-file notes.md --target "$GITHUB_SHA"
+          ls -l dist
+          gh release create "v$VERSION" dist/* --title "cTrader Copier v$VERSION" --notes-file notes.md --target "$GITHUB_SHA"

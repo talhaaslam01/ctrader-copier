@@ -58,6 +58,7 @@ Remaining work after the desktop app's first version (updated 2026-12-20). Spec:
 
 - [x] Builds on Windows (GitHub Actions `windows-latest`, ~5 min): `aws-lc-rs` builds fine with NASM set up.
 - [x] Portable release instead of installers: `cTrader-Copier-<version>-portable-windows-x64.zip` (exe + README) with SHA-256, built in CI and published by release.yml. Optional portable data mode (`data` folder next to the exe).
+- [x] Portable Linux/WSL release (`…-portable-linux-x64.tar.gz`, built on Ubuntu 22.04) published alongside Windows; the app applies the WSL rendering fix itself and runs without a tray if none is available.
 - [ ] **User:** run the portable build on Windows: sign-in, accounts, dry run (not code-signed; unblock the zip or "Run anyway").
 - [ ] Optional: code signing (removes the SmartScreen warning; needs a certificate).
 

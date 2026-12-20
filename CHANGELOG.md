@@ -15,4 +15,4 @@ First version.
 - Automatic reconnect and re-sync: offline closes are reconciled and missed trades are copied only near the master's entry.
 - FTMO loss guards (5% daily, 10% max, configurable), max open positions, panic button, risk meters.
 - Desktop app: dashboard, copy settings, positions, activity log, four color palettes, notifications, sound, tray, start with Windows, update check.
-- Portable Windows build (zip, no installer); optional fully portable mode with a `data` folder next to the app.
+- Portable builds for Windows (zip) and Linux/WSL (tar.gz), no installer; optional fully portable mode with a `data` folder next to the app.

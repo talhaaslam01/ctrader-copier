@@ -1,5 +1,5 @@
-# Tests on every push and pull request, plus a portable Windows build
-# (no publishing). Nothing here talks to cTrader.
+# Tests on every push and pull request, plus portable Windows and Linux
+# builds (no publishing). Nothing here talks to cTrader.
 name: CI
 
 on:
@@ -57,6 +57,39 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           npm run e2e
+
+  linux-build:
+    name: Linux build
+    # Built on the oldest supported Ubuntu so the binary runs on newer distros.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: apps/desktop/.node-version
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Build app (portable)
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npx tauri build
+      - name: Package portable tarball
+        run: scripts/package-portable-linux.sh ci-${{ github.run_number }}
+      - name: Upload portable build
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-portable
+          path: |
+            dist-portable/*.tar.gz
+            dist-portable/*.sha256
+          if-no-files-found: error
 
   windows-build:
     name: Windows build
