@@ -17,9 +17,11 @@ import {
 import { useForm } from '@mantine/form';
 import { notifications } from '@mantine/notifications';
 import { IconCheck, IconKey, IconLogin, IconLogout } from '@tabler/icons-react';
-import { useState } from 'react';
+import { useInterval } from '@mantine/hooks';
+import { useEffect, useState } from 'react';
 import { errorMessage } from '../api/backend';
-import type { CredentialsInfo } from '../api/types';
+import type { CredentialsInfo, TokenStatus } from '../api/types';
+import { tokenExpiry } from '../lib/format';
 import { InfoNote } from '../components/InfoNote';
 import { PageHeader } from '../components/PageHeader';
 import { PalettePicker } from '../components/PalettePicker';
@@ -98,7 +100,53 @@ function CredentialsCard({ info, onSaved }: { info: CredentialsInfo; onSaved(): 
   );
 }
 
-function SignInCard({ signedIn, canSignIn, onChanged }: { signedIn: boolean; canSignIn: boolean; onChanged(): void }) {
+function TokenExpiryInfo({ token }: { token: TokenStatus }) {
+  const [now, setNow] = useState(Date.now());
+  const ticker = useInterval(() => setNow(Date.now()), 60_000);
+  useEffect(() => {
+    ticker.start();
+    return ticker.stop;
+  }, [ticker]);
+  const t = tokenExpiry(token.expiresAtMs, token.renewWithinDays, now);
+  const days = token.renewWithinDays;
+  const look = {
+    ok: {
+      badge: <Badge color="green">Valid</Badge>,
+      note: `Renewed automatically once fewer than ${days} days remain, whenever the app connects to cTrader, so you stay signed in.`,
+    },
+    renewSoon: {
+      badge: <Badge color="amber">Renews soon</Badge>,
+      note: 'It will be renewed the next time the app connects to cTrader, e.g. when it loads your accounts or starts the copier.',
+    },
+    expired: {
+      badge: <Badge color="red">Expired</Badge>,
+      note: 'The app will try to renew it the next time it connects to cTrader. If that fails, sign in again.',
+    },
+  }[t.state];
+  return (
+    <div className="token-info" data-testid="token-expiry">
+      <Group justify="space-between" align="flex-start" wrap="nowrap">
+        <Stack gap={2}>
+          <Text size="sm" fw={500}>
+            Access token
+          </Text>
+          <Text size="sm">
+            {t.state === 'expired' ? 'Expired' : 'Expires'} {t.date}{' '}
+            <Text span c="dimmed" size="sm">
+              ({t.relative})
+            </Text>
+          </Text>
+          <Text size="xs" c="dimmed">
+            {look.note}
+          </Text>
+        </Stack>
+        {look.badge}
+      </Group>
+    </div>
+  );
+}
+
+function SignInCard({ signedIn, token, canSignIn, onChanged }: { signedIn: boolean; token: TokenStatus | null; canSignIn: boolean; onChanged(): void }) {
   const { backend, status, refreshAccounts } = useCopier();
   const [waiting, setWaiting] = useState(false);
   const [pasted, setPasted] = useState('');
@@ -148,6 +196,7 @@ function SignInCard({ signedIn, canSignIn, onChanged }: { signedIn: boolean; can
         Sign in with your cTrader ID and grant access to every FTMO account you want to copy between. If you add a new account later, sign in again to
         grant access to it.
       </Text>
+      {signedIn && token && <TokenExpiryInfo token={token} />}
       <Group>
         <Button leftSection={<IconLogin size={16} />} onClick={signIn} disabled={!canSignIn}>
           {signedIn ? 'Sign in again' : 'Sign in with cTrader'}
@@ -236,7 +285,7 @@ export function Settings() {
       <PageHeader title="Settings" description="Connection to cTrader and app preferences." />
       <Stack gap="lg">
         <CredentialsCard key={`${overview.credentials.source}-${overview.credentials.clientId}`} info={overview.credentials} onSaved={refreshOverview} />
-        <SignInCard signedIn={overview.signedIn} canSignIn={overview.credentials.source !== 'none'} onChanged={refreshOverview} />
+        <SignInCard signedIn={overview.signedIn} token={overview.token} canSignIn={overview.credentials.source !== 'none'} onChanged={refreshOverview} />
         <AppearanceCard />
         <Card>
           <Title order={4} mb="xs">

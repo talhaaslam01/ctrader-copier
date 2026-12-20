@@ -47,10 +47,18 @@ export interface CopierSettings {
   names?: Record<string, string>;
 }
 
+/** When the stored access token expires (the token itself never reaches the UI). */
+export interface TokenStatus {
+  expiresAtMs: number;
+  /** The app renews the token once fewer than this many days remain. */
+  renewWithinDays: number;
+}
+
 export interface Overview {
   dataDir: string;
   credentials: CredentialsInfo;
   signedIn: boolean;
+  token: TokenStatus | null;
   settings: CopierSettings | null;
   status: CopierStatus;
 }

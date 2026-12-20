@@ -73,6 +73,26 @@ describe('App (mock backend)', () => {
     expect(await screen.findByText('Swing 200k')).toBeInTheDocument();
   });
 
+  it('shows when the access token expires and whether it renews soon', async () => {
+    const { unmount } = render(<App backend={createMockBackend({ autoplay: false })} />);
+    await userEvent.click(await screen.findByText('Settings'));
+    const info = await screen.findByTestId('token-expiry');
+    expect(info).toHaveTextContent(/Expires .*\(in 29 days\)/);
+    expect(within(info).getByText('Valid')).toBeInTheDocument();
+    unmount();
+
+    render(<App backend={createMockBackend({ autoplay: false, tokenDaysLeft: 3 })} />);
+    await userEvent.click(await screen.findByText('Settings'));
+    expect(within(await screen.findByTestId('token-expiry')).getByText('Renews soon')).toBeInTheDocument();
+  });
+
+  it('hides token expiry when signed out', async () => {
+    render(<App backend={createMockBackend({ autoplay: false, signedIn: false })} />);
+    await userEvent.click(await screen.findByText('Settings'));
+    expect(await screen.findByText('Not signed in')).toBeInTheDocument();
+    expect(screen.queryByTestId('token-expiry')).toBeNull();
+  });
+
   it('switches the color palette and remembers it', async () => {
     window.localStorage.clear();
     render(<App backend={createMockBackend({ autoplay: false })} />);

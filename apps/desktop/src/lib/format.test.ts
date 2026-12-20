@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ActivityEntry } from '../api/types';
-import { averageLatency, describeEvent, formatDuration, formatMoney, formatPrice, statusLook, titleCase } from './format';
+import { averageLatency, describeEvent, formatDuration, formatMoney, formatPrice, statusLook, titleCase, tokenExpiry } from './format';
 
 const at = (e: object, id = 1) => ({ id, timeMs: 0, ...e }) as ActivityEntry;
 
@@ -49,5 +49,29 @@ describe('helpers', () => {
     expect(formatMoney(100000, 'USD')).toMatch(/^100.000\.00 USD$/);
     expect(formatMoney(null, 'USD')).toBe('—');
     expect(titleCase('SPREAD BETTING')).toBe('Spread Betting');
+  });
+});
+
+describe('tokenExpiry', () => {
+  const now = Date.UTC(2026, 11, 20, 12, 0, 0);
+  const day = 86_400_000;
+
+  it('is ok well before the renewal window', () => {
+    const t = tokenExpiry(now + 29 * day, 7, now);
+    expect(t.state).toBe('ok');
+    expect(t.relative).toMatch(/29 days/);
+    expect(t.date).toMatch(/2027/);
+  });
+
+  it('flags the renewal window and expired tokens', () => {
+    expect(tokenExpiry(now + 5 * day, 7, now)).toMatchObject({ state: 'renewSoon' });
+    expect(tokenExpiry(now + 7 * day, 7, now).state).toBe('renewSoon');
+    expect(tokenExpiry(now - 2 * day, 7, now)).toMatchObject({ state: 'expired' });
+    expect(tokenExpiry(now - 2 * day, 7, now).relative).toMatch(/2 days ago/);
+  });
+
+  it('uses hours and minutes when close', () => {
+    expect(tokenExpiry(now + 5 * 3_600_000, 7, now).relative).toMatch(/5 hours/);
+    expect(tokenExpiry(now + 10 * 60_000, 7, now).relative).toMatch(/10 minutes/);
   });
 });

@@ -20,11 +20,16 @@ pub async fn connect_app(env: Environment, creds: &AppCredentials) -> Result<(Cl
     Ok((client, events))
 }
 
-/// Loads the stored token, refreshing it if it expires within a week.
+/// The access token is renewed when it expires within this many seconds.
+pub const RENEW_BEFORE_EXPIRY_SECS: i64 = 7 * 86_400;
+
+/// Loads the stored token, refreshing it if it expires within
+/// [`RENEW_BEFORE_EXPIRY_SECS`] (or already has; the refresh token itself
+/// does not expire).
 pub async fn valid_token(data_dir: &Path, creds: &AppCredentials) -> Result<TokenSet> {
     let store = TokenStore::new(data_dir);
     let token = store.load()?.ok_or_else(|| Error::Auth("not signed in".into()))?;
-    if token.expires_within(7 * 86_400, auth::unix_now()) {
+    if token.expires_within(RENEW_BEFORE_EXPIRY_SECS, auth::unix_now()) {
         let fresh = auth::refresh(&auth::http_client(), creds, &token.refresh_token).await?;
         store.save(&fresh)?;
         return Ok(fresh);

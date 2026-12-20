@@ -89,12 +89,22 @@ pub struct CredentialsInput {
     pub redirect_uri: String,
 }
 
+/// When the stored access token expires (the token itself never reaches the UI).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenStatus {
+    pub expires_at_ms: i64,
+    /// The app renews the token once fewer than this many days remain.
+    pub renew_within_days: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Overview {
     pub data_dir: String,
     pub credentials: CredentialsInfo,
     pub signed_in: bool,
+    pub token: Option<TokenStatus>,
     pub settings: Option<CopierSettings>,
     pub status: CopierStatus,
 }
@@ -215,6 +225,13 @@ impl CopierService {
         TokenStore::new(&self.data_dir).load().ok().flatten().is_some()
     }
 
+    pub fn token_status(&self) -> Option<TokenStatus> {
+        TokenStore::new(&self.data_dir).load().ok().flatten().map(|t| TokenStatus {
+            expires_at_ms: t.expires_at.saturating_mul(1000),
+            renew_within_days: session::RENEW_BEFORE_EXPIRY_SECS / 86_400,
+        })
+    }
+
     /// Opens the cTrader ID consent page via `open_url` and waits for the
     /// redirect (or a URL pasted through [`submit_sign_in_url`](Self::submit_sign_in_url)).
     /// Returns how many accounts were granted.
@@ -323,6 +340,7 @@ impl CopierService {
             data_dir: self.data_dir.display().to_string(),
             credentials: self.credentials_info(),
             signed_in: self.signed_in(),
+            token: self.token_status(),
             settings: self.settings().ok().flatten(),
             status: self.status(),
         }
@@ -606,6 +624,20 @@ mod tests {
         let (svc, _rec, _dir) = service();
         assert!(svc.submit_sign_in_url("https://example.com/cb".into()).unwrap_err().contains("code"));
         assert!(svc.submit_sign_in_url("https://example.com/cb?code=abc".into()).unwrap_err().contains("no sign-in"));
+    }
+
+    #[test]
+    fn overview_reports_token_expiry_without_the_token() {
+        let (svc, _rec, dir) = service();
+        assert_eq!(svc.overview().token, None);
+        TokenStore::new(dir.path())
+            .save(&auth::TokenSet { access_token: "secret-access".into(), refresh_token: "secret-refresh".into(), expires_at: 1_800_000_000 })
+            .unwrap();
+        let overview = svc.overview();
+        assert_eq!(overview.token, Some(TokenStatus { expires_at_ms: 1_800_000_000_000, renew_within_days: 7 }));
+        let json = serde_json::to_string(&overview).unwrap();
+        assert!(json.contains("\"expiresAtMs\":1800000000000"), "{json}");
+        assert!(!json.contains("secret"), "tokens must never be sent to the UI");
     }
 
     #[test]

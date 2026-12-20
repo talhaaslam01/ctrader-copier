@@ -84,6 +84,8 @@ export function CopierProvider({ backend, children }: { backend: Backend; childr
     } catch (e) {
       dispatch({ type: 'accountsError', error: errorMessage(e) });
     }
+    // Connecting may have renewed the access token; pick up the new expiry.
+    dispatch({ type: 'overview', overview: await backend.overview() });
   }, [backend]);
 
   const refreshOverview = useCallback(async () => {

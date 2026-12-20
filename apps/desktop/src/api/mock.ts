@@ -24,6 +24,8 @@ export interface MockOptions {
   configured?: boolean;
   /** Pre-filled activity for screenshots. */
   seedActivity?: boolean;
+  /** Days until the demo access token expires (negative = already expired). */
+  tokenDaysLeft?: number;
 }
 
 const MASTER = 5100001;
@@ -161,6 +163,7 @@ const SCRIPT: Step[] = [
 export function createMockBackend(opts: MockOptions = {}): Backend {
   const { autoplay = true, stepMs = 2500, seedActivity = false } = opts;
   let signedIn = opts.signedIn ?? true;
+  let tokenExpiresAtMs = Date.now() + (opts.tokenDaysLeft ?? 29) * 86_400_000;
   let settings: CopierSettings | null = opts.configured === false ? null : structuredClone(SETTINGS);
   let credentials: CredentialsInfo = { source: 'file', clientId: '12345_demoClientId', redirectUri: 'http://127.0.0.1:5899/callback', hasSecret: true };
   let status: CopierStatus = STOPPED;
@@ -204,7 +207,8 @@ export function createMockBackend(opts: MockOptions = {}): Backend {
     isDemo: true,
     async overview() {
       await delay(40);
-      return { dataDir: '~/.local/share/ctrader-copier (demo)', credentials, signedIn, settings, status };
+      const token = signedIn ? { expiresAtMs: tokenExpiresAtMs, renewWithinDays: 7 } : null;
+      return { dataDir: '~/.local/share/ctrader-copier (demo)', credentials, signedIn, token, settings, status };
     },
     async credentials() {
       return credentials;
@@ -218,6 +222,7 @@ export function createMockBackend(opts: MockOptions = {}): Backend {
     async signIn() {
       await delay(1500);
       signedIn = true;
+      tokenExpiresAtMs = Date.now() + 30 * 86_400_000;
       return ACCOUNTS.length;
     },
     async submitSignInUrl(url) {

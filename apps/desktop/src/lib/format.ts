@@ -115,3 +115,28 @@ export function averageLatency(activity: ActivityEntry[]): number | null {
   if (values.length === 0) return null;
   return Math.round(values.reduce((a, b) => a + b, 0) / values.length);
 }
+
+export interface TokenExpiry {
+  /** ok: well before renewal · renewSoon: inside the renewal window · expired */
+  state: 'ok' | 'renewSoon' | 'expired';
+  /** e.g. "18 Jan 2027, 14:05" */
+  date: string;
+  /** e.g. "in 29 days", "in 5 hours", "2 days ago" */
+  relative: string;
+}
+
+/** Describes when the access token expires relative to now. */
+export function tokenExpiry(expiresAtMs: number, renewWithinDays: number, now = Date.now()): TokenExpiry {
+  const diff = expiresAtMs - now;
+  const state = diff <= 0 ? 'expired' : diff <= renewWithinDays * 86_400_000 ? 'renewSoon' : 'ok';
+  const date = new Date(expiresAtMs).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+  const abs = Math.abs(diff);
+  const relative =
+    abs >= 2 * 86_400_000
+      ? rtf.format(Math.round(diff / 86_400_000), 'day')
+      : abs >= 3_600_000
+        ? rtf.format(Math.round(diff / 3_600_000), 'hour')
+        : rtf.format(Math.round(diff / 60_000), 'minute');
+  return { state, date, relative };
+}
