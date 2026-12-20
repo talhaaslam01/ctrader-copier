@@ -188,31 +188,42 @@ fn code_from_query(url: &Url) -> Result<String> {
     }
 }
 
+/// Redirect URI suggested by the app and docs (it must also be registered on
+/// the Open API application).
+pub const DEFAULT_REDIRECT_URI: &str = "http://localhost:8765/callback";
+
 /// If the redirect URI is a plain-HTTP loopback address, returns the
-/// `host:port` to listen on and the expected callback path.
-pub fn loopback_target(redirect_uri: &str) -> Option<(String, String)> {
+/// addresses to listen on and the expected callback path. `localhost` listens
+/// on both IPv4 and IPv6 loopback, since browsers may resolve it to either.
+pub fn loopback_target(redirect_uri: &str) -> Option<(Vec<String>, String)> {
     let url = Url::parse(redirect_uri).ok()?;
     if url.scheme() != "http" {
         return None;
     }
-    let host = url.host_str()?;
-    if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
-        return None;
-    }
-    let bind_host = if host == "[::1]" { "[::1]" } else { "127.0.0.1" };
     let port = url.port_or_known_default()?;
-    Some((format!("{bind_host}:{port}"), url.path().to_owned()))
+    let addrs = match url.host_str()? {
+        "localhost" => vec![format!("127.0.0.1:{port}"), format!("[::1]:{port}")],
+        "127.0.0.1" => vec![format!("127.0.0.1:{port}")],
+        "[::1]" => vec![format!("[::1]:{port}")],
+        _ => return None,
+    };
+    Some((addrs, url.path().to_owned()))
 }
 
 const SUCCESS_PAGE: &str = "<!doctype html><meta charset=utf-8><title>cTrader Copier</title>\
 <body style=\"font-family:system-ui;background:#0f1115;color:#e6e6e6;display:grid;place-items:center;height:100vh;margin:0\">\
 <div style=\"text-align:center\"><h2>Signed in to cTrader</h2><p>You can close this tab and return to the copier.</p></div>";
 
-/// Waits for the browser redirect on a loopback listener and returns the code.
-/// Requests to other paths (e.g. `/favicon.ico`) are answered with 404 and ignored.
-pub async fn receive_code_on_loopback(listener: TcpListener, expected_path: &str) -> Result<String> {
+/// Waits for the browser redirect on any of the loopback listeners and
+/// returns the code. Requests to other paths (e.g. `/favicon.ico`) are
+/// answered with 404 and ignored.
+pub async fn receive_code_on_loopback(listeners: Vec<TcpListener>, expected_path: &str) -> Result<String> {
+    if listeners.is_empty() {
+        return Err(Error::Auth("no local address to listen on".into()));
+    }
     loop {
-        let (mut stream, _) = listener.accept().await?;
+        let (accepted, _, _) = futures_util::future::select_all(listeners.iter().map(|l| Box::pin(l.accept()))).await;
+        let (mut stream, _) = accepted?;
         let mut buf = vec![0u8; 8192];
         let mut len = 0;
         // Read until the end of the request head (or the buffer fills).
@@ -265,7 +276,7 @@ pub async fn receive_code_on_loopback(listener: TcpListener, expected_path: &str
 /// URI) or let the user paste the redirected URL into [`extract_code`].
 pub struct PendingLogin {
     pub url: Url,
-    listener: Option<(TcpListener, String)>,
+    listener: Option<(Vec<TcpListener>, String)>,
     /// Why the local listener could not be started, if it couldn't.
     pub listener_error: Option<String>,
 }
@@ -279,7 +290,7 @@ impl PendingLogin {
     /// Waits for the browser redirect. Never completes if there is no local listener.
     pub async fn wait_for_code(self) -> Result<String> {
         match self.listener {
-            Some((listener, path)) => receive_code_on_loopback(listener, &path).await,
+            Some((listeners, path)) => receive_code_on_loopback(listeners, &path).await,
             None => std::future::pending().await,
         }
     }
@@ -290,10 +301,18 @@ impl PendingLogin {
 pub async fn begin_login(creds: &AppCredentials) -> PendingLogin {
     let url = authorize_url(creds, Scope::Trading);
     let (listener, listener_error) = match loopback_target(&creds.redirect_uri) {
-        Some((addr, path)) => match TcpListener::bind(&addr).await {
-            Ok(l) => (Some((l, path)), None),
-            Err(e) => (None, Some(format!("could not listen on {addr}: {e}"))),
-        },
+        Some((addrs, path)) => {
+            let mut listeners = Vec::new();
+            let mut errors = Vec::new();
+            for addr in &addrs {
+                match TcpListener::bind(addr).await {
+                    Ok(l) => listeners.push(l),
+                    Err(e) => errors.push(format!("could not listen on {addr}: {e}")),
+                }
+            }
+            // One address is enough (e.g. IPv6 may be unavailable).
+            if listeners.is_empty() { (None, Some(errors.join("; "))) } else { (Some((listeners, path)), None) }
+        }
         None => (None, None),
     };
     PendingLogin { url, listener, listener_error }
@@ -353,12 +372,12 @@ mod tests {
 
     #[test]
     fn builds_authorize_url() {
-        let url = authorize_url(&creds("http://127.0.0.1:5899/callback"), Scope::Trading);
+        let url = authorize_url(&creds(DEFAULT_REDIRECT_URI), Scope::Trading);
         assert_eq!(url.host_str(), Some("id.ctrader.com"));
         assert_eq!(url.path(), "/my/settings/openapi/grantingaccess/");
         let q: Vec<(String, String)> = url.query_pairs().into_owned().collect();
         assert!(q.contains(&("client_id".into(), "123_abc".into())));
-        assert!(q.contains(&("redirect_uri".into(), "http://127.0.0.1:5899/callback".into())));
+        assert!(q.contains(&("redirect_uri".into(), "http://localhost:8765/callback".into())));
         assert!(q.contains(&("scope".into(), "trading".into())));
         assert!(!url.as_str().contains("s3cret"), "secret must never be in the browser URL");
     }
@@ -383,7 +402,7 @@ mod tests {
     fn extracts_code_from_url_or_bare_code() {
         assert_eq!(extract_code("https://example.com/cb?code=abc_123-XYZ").unwrap(), "abc_123-XYZ");
         assert_eq!(extract_code("  abc_123-XYZ \n").unwrap(), "abc_123-XYZ");
-        assert_eq!(extract_code("http://127.0.0.1:5899/callback?state=x&code=a%2Bb").unwrap(), "a+b");
+        assert_eq!(extract_code("http://localhost:8765/callback?state=x&code=a%2Bb").unwrap(), "a+b");
         assert!(extract_code("https://example.com/cb?error=access_denied").unwrap_err().to_string().contains("access_denied"));
         assert!(extract_code("https://example.com/cb").is_err());
         assert!(extract_code("").is_err());
@@ -392,19 +411,24 @@ mod tests {
     #[test]
     fn detects_loopback_redirects() {
         assert_eq!(
-            loopback_target("http://127.0.0.1:5899/callback"),
-            Some(("127.0.0.1:5899".into(), "/callback".into()))
+            loopback_target("http://localhost:8765/callback"),
+            Some((vec!["127.0.0.1:8765".into(), "[::1]:8765".into()], "/callback".into())),
+            "localhost listens on IPv4 and IPv6 loopback"
         );
-        assert_eq!(loopback_target("http://localhost:8080/"), Some(("127.0.0.1:8080".into(), "/".into())));
+        assert_eq!(loopback_target("http://127.0.0.1:8765/callback"), Some((vec!["127.0.0.1:8765".into()], "/callback".into())));
+        assert_eq!(loopback_target("http://[::1]:8765/cb"), Some((vec!["[::1]:8765".into()], "/cb".into())));
         assert_eq!(loopback_target("https://example.com/callback"), None);
-        assert_eq!(loopback_target("https://127.0.0.1:5899/callback"), None);
+        assert_eq!(loopback_target("https://localhost:8765/callback"), None);
     }
 
     #[tokio::test]
     async fn loopback_receiver_captures_code_and_ignores_other_paths() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(receive_code_on_loopback(listener, "/callback"));
+        // IPv4 always; IPv6 too where the machine supports it.
+        let v4 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let v4_addr = v4.local_addr().unwrap();
+        let v6 = TcpListener::bind("[::1]:0").await.ok();
+        let v6_addr = v6.as_ref().map(|l| l.local_addr().unwrap());
+        let server = tokio::spawn(receive_code_on_loopback(std::iter::once(v4).chain(v6).collect(), "/callback"));
 
         async fn get(addr: std::net::SocketAddr, target: &str) -> String {
             let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -414,11 +438,17 @@ mod tests {
             out
         }
 
-        assert!(get(addr, "/favicon.ico").await.starts_with("HTTP/1.1 404"));
-        let page = get(addr, "/callback?code=XYZ789").await;
+        assert!(get(v4_addr, "/favicon.ico").await.starts_with("HTTP/1.1 404"));
+        // The redirect may arrive on either address.
+        let page = get(v6_addr.unwrap_or(v4_addr), "/callback?code=XYZ789").await;
         assert!(page.starts_with("HTTP/1.1 200"));
         assert!(page.contains("Signed in"));
         assert_eq!(server.await.unwrap().unwrap(), "XYZ789");
+    }
+
+    #[tokio::test]
+    async fn receiver_without_listeners_fails() {
+        assert!(receive_code_on_loopback(Vec::new(), "/callback").await.is_err());
     }
 
     #[tokio::test]
@@ -431,6 +461,32 @@ mod tests {
         // Port 0 = any free port, so the test never collides with a real listener.
         let local = begin_login(&creds("http://127.0.0.1:0/callback")).await;
         assert!(local.captures_redirect(), "{:?}", local.listener_error);
+    }
+
+    #[tokio::test]
+    async fn localhost_redirect_is_captured_over_ipv4_and_ipv6() {
+        // Find a port that is free on both loopbacks.
+        let port = loop {
+            let v4 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = v4.local_addr().unwrap().port();
+            if TcpListener::bind(("::1", port)).await.is_ok() || TcpListener::bind("[::1]:0").await.is_err() {
+                break port;
+            }
+        };
+        let login = begin_login(&creds(&format!("http://localhost:{port}/callback"))).await;
+        assert!(login.captures_redirect(), "{:?}", login.listener_error);
+        let ipv6 = login.listener.as_ref().unwrap().0.len() == 2;
+
+        let target = if ipv6 { format!("[::1]:{port}") } else { format!("127.0.0.1:{port}") };
+        let browser = tokio::spawn(async move {
+            let mut s = tokio::net::TcpStream::connect(target).await.unwrap();
+            s.write_all(b"GET /callback?code=V6CODE HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).await.unwrap();
+            out
+        });
+        assert_eq!(login.wait_for_code().await.unwrap(), "V6CODE");
+        assert!(browser.await.unwrap().starts_with("HTTP/1.1 200"));
     }
 
     #[test]

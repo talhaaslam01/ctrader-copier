@@ -72,7 +72,7 @@ pub const CREDENTIALS_FILE: &str = "credentials.json";
 
 impl AppCredentials {
     /// Reads credentials from `CTRADER_CLIENT_ID`, `CTRADER_CLIENT_SECRET` and
-    /// `CTRADER_REDIRECT_URI`.
+    /// `CTRADER_REDIRECT_URI` (defaults to [`DEFAULT_REDIRECT_URI`](crate::auth::DEFAULT_REDIRECT_URI)).
     pub fn from_env() -> Result<Self> {
         Self::from_lookup(|k| std::env::var(k).ok())
     }
@@ -119,16 +119,12 @@ impl AppCredentials {
     }
 
     fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
-        let req = |k: &str| {
-            get(k)
-                .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty())
-                .ok_or_else(|| Error::Config(format!("{k} is not set (add it to .env)")))
-        };
+        let opt = |k: &str| get(k).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+        let req = |k: &str| opt(k).ok_or_else(|| Error::Config(format!("{k} is not set (add it to .env)")));
         let creds = Self {
             client_id: req(ENV_CLIENT_ID)?,
             client_secret: req(ENV_CLIENT_SECRET)?,
-            redirect_uri: req(ENV_REDIRECT_URI)?,
+            redirect_uri: opt(ENV_REDIRECT_URI).unwrap_or_else(|| crate::auth::DEFAULT_REDIRECT_URI.to_owned()),
         };
         url::Url::parse(&creds.redirect_uri)
             .map_err(|e| Error::Config(format!("{ENV_REDIRECT_URI} is not a valid URL: {e}")))?;
@@ -202,11 +198,14 @@ mod tests {
         let creds = AppCredentials::from_lookup(lookup(&[
             (ENV_CLIENT_ID, " id "),
             (ENV_CLIENT_SECRET, "secret"),
-            (ENV_REDIRECT_URI, "http://127.0.0.1:5899/callback"),
+            (ENV_REDIRECT_URI, "http://localhost:8765/callback"),
         ]))
         .unwrap();
         assert_eq!(creds.client_id, "id");
         assert!(!format!("{creds:?}").contains("secret\""), "secret must be redacted in Debug");
+
+        let defaulted = AppCredentials::from_lookup(lookup(&[(ENV_CLIENT_ID, "id"), (ENV_CLIENT_SECRET, "s"), (ENV_REDIRECT_URI, " ")])).unwrap();
+        assert_eq!(defaulted.redirect_uri, "http://localhost:8765/callback", "unset or empty redirect URI uses the default");
     }
 
     #[test]
@@ -230,7 +229,7 @@ mod tests {
         let creds = AppCredentials {
             client_id: "id".into(),
             client_secret: "secret".into(),
-            redirect_uri: "http://127.0.0.1:5899/callback".into(),
+            redirect_uri: "http://localhost:8765/callback".into(),
         };
         creds.save(dir.path()).unwrap();
         assert_eq!(AppCredentials::load_file(dir.path()).unwrap(), Some(creds.clone()));

@@ -648,7 +648,7 @@ mod tests {
         let input = |secret: Option<&str>| CredentialsInput {
             client_id: " 123_abc ".into(),
             client_secret: secret.map(Into::into),
-            redirect_uri: "http://127.0.0.1:5899/callback".into(),
+            redirect_uri: "http://localhost:8765/callback".into(),
         };
         assert!(svc.save_credentials(input(None)).unwrap_err().contains("secret"));
         svc.save_credentials(input(Some("s3cret"))).unwrap();

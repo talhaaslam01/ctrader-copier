@@ -96,7 +96,7 @@ async fn server_errors_become_errors() {
     let creds = copier_core::AppCredentials {
         client_id: "id".into(),
         client_secret: "bad".into(),
-        redirect_uri: "http://127.0.0.1:5899/callback".into(),
+        redirect_uri: "http://localhost:8765/callback".into(),
     };
     match client.authorize_application(&creds).await {
         Err(Error::Server { code, .. }) => assert_eq!(code, "CH_CLIENT_AUTH_FAILURE"),

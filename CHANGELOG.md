@@ -16,3 +16,4 @@ First version.
 - FTMO loss guards (5% daily, 10% max, configurable), max open positions, panic button, risk meters.
 - Desktop app: dashboard, copy settings, positions, activity log, four color palettes, notifications, sound, tray, start with Windows, update check.
 - Portable builds for Windows (zip) and Linux/WSL (tar.gz), no installer; optional fully portable mode with a `data` folder next to the app.
+- Sign-in redirect defaults to `http://localhost:8765/callback`; the app listens on both IPv4 and IPv6 loopback so the browser redirect is captured automatically.

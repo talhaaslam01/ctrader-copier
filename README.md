@@ -34,7 +34,7 @@ docs/                Requirements
 
 ## Setup
 
-1. Copy `.env.example` to `.env` and fill in your Open API client ID, client secret and redirect URI. `.env` is git-ignored.
+1. Copy `.env.example` to `.env` and fill in your Open API client ID and client secret. `.env` is git-ignored. The redirect URI defaults to `http://localhost:8765/callback`; register that address on your Open API application (or set `CTRADER_REDIRECT_URI` to one you registered).
 2. Build: `cargo build --release`. The binary is `target/release/copier`. No `protoc` install is needed.
 
 ## Step 1: connect your FTMO accounts

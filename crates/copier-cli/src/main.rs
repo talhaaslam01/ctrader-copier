@@ -114,7 +114,7 @@ async fn check(data_dir: &std::path::Path) -> Result<()> {
         println!("✔ {env:<4}  {}  proxy v{version}  app credentials accepted", env.host());
     }
     match auth::loopback_target(&creds.redirect_uri) {
-        Some((addr, path)) => println!("✔ redirect URI is local – `copier login` will listen on {addr}{path}"),
+        Some((addrs, path)) => println!("✔ redirect URI is local – `copier login` will listen on {} ({path})", addrs.join(" and ")),
         None => println!("ℹ redirect URI is not local – `copier login` will ask you to paste the redirected URL"),
     }
     Ok(())

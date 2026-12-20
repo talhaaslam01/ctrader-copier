@@ -182,7 +182,7 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
   let signedIn = opts.signedIn ?? true;
   let tokenExpiresAtMs = Date.now() + (opts.tokenDaysLeft ?? 29) * 86_400_000;
   let settings: CopierSettings | null = opts.configured === false ? null : structuredClone(SETTINGS);
-  let credentials: CredentialsInfo = { source: 'file', clientId: '12345_demoClientId', redirectUri: 'http://127.0.0.1:5899/callback', hasSecret: true };
+  let credentials: CredentialsInfo = { source: 'file', clientId: '12345_demoClientId', redirectUri: 'http://localhost:8765/callback', hasSecret: true };
   let status: CopierStatus = STOPPED;
   let snapshot: EngineSnapshot = EMPTY_SNAPSHOT;
   let activity: ActivityEntry[] = [];

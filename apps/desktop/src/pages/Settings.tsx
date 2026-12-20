@@ -34,7 +34,7 @@ function CredentialsCard({ info, onSaved }: { info: CredentialsInfo; onSaved(): 
   const { backend } = useCopier();
   const fromEnv = info.source === 'env';
   const form = useForm({
-    initialValues: { clientId: info.clientId, clientSecret: '', redirectUri: info.redirectUri || 'http://127.0.0.1:5899/callback' },
+    initialValues: { clientId: info.clientId, clientSecret: '', redirectUri: info.redirectUri || 'http://localhost:8765/callback' },
     validate: {
       clientId: (v) => (v.trim() ? null : 'Required'),
       clientSecret: (v) => (v.trim() || info.hasSecret ? null : 'Required'),
@@ -43,7 +43,7 @@ function CredentialsCard({ info, onSaved }: { info: CredentialsInfo; onSaved(): 
           new URL(v.trim());
           return null;
         } catch {
-          return 'Enter a full URL, e.g. http://127.0.0.1:5899/callback';
+          return 'Enter a full URL, e.g. http://localhost:8765/callback';
         }
       },
     },
@@ -86,7 +86,7 @@ function CredentialsCard({ info, onSaved }: { info: CredentialsInfo; onSaved(): 
           />
           <TextInput
             label="Redirect URI"
-            description="A local address (like http://127.0.0.1:5899/callback) lets sign-in finish automatically."
+            description="A local address (like http://localhost:8765/callback) lets sign-in finish automatically."
             disabled={fromEnv}
             {...form.getInputProps('redirectUri')}
           />
