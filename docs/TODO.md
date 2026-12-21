@@ -41,7 +41,7 @@ Dry-run session on 2026-12-21 (US100.cash, FTMO demo): `copier run` + `copier wa
 
 ## 5. Risk guards (done on `feat/risk-guards`)
 
-- [x] Daily and max loss guards per follower, FTMO 2-step defaults (5% daily from the start-of-day balance, 10% max, of `account_size`), 1% buffer, day resets at midnight Prague time (EU DST rules, `risk.rs`). Stops copying new trades; closes and SL/TP updates still go through.
+- [x] Daily and max loss guards per follower, FTMO 2-step defaults (daily floor = balance at Prague midnight − 5% of the account size; max floor = account size − 10%, static). The account size is `account_size` if set, else the account's first deposit (cash-flow history from its registration); the start-of-day balance comes from today's closing deals and cash operations, 1% buffer, day resets at midnight Prague time (EU DST rules, `risk.rs`). Stops copying new trades; closes and SL/TP updates still go through.
 - [x] Equity = balance + unrealized P/L; start-of-day balance from the first close of the day; refreshed every 15 s.
 - [x] Max open positions per follower.
 - [x] Panic button: closes copier-managed follower positions, cancels pending copies, pauses copying until restart (with confirmation; simulated in dry run).

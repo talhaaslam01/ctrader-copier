@@ -52,6 +52,7 @@ describe('App (mock backend)', () => {
     expect((await backend.snapshot()).paused).toBe(true);
     // Risk meters show while running.
     expect(screen.getByTestId(`risk-${MOCK_LOGINS.followerB}`)).toHaveTextContent('Guard active');
+    expect(screen.getByTestId(`risk-basis-${MOCK_LOGINS.followerA}`)).toHaveTextContent('Account size 100,000.00 (first deposit) · day started at 100,000.00');
     // The panic warning raised a desktop notification.
     await waitFor(() => expect(backend.sentNotifications.some((n) => n.body.startsWith('PANIC'))).toBe(true));
   });

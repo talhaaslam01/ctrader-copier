@@ -56,6 +56,8 @@ oa_messages! {
     ProtoOaOrderErrorEvent => Pt::ProtoOaOrderErrorEvent,
     ProtoOaDealListReq => Pt::ProtoOaDealListReq,
     ProtoOaDealListRes => Pt::ProtoOaDealListRes,
+    ProtoOaCashFlowHistoryListReq => Pt::ProtoOaCashFlowHistoryListReq,
+    ProtoOaCashFlowHistoryListRes => Pt::ProtoOaCashFlowHistoryListRes,
     ProtoOaMarginChangedEvent => Pt::ProtoOaMarginChangedEvent,
     ProtoOaErrorRes => Pt::ProtoOaErrorRes,
     ProtoOaAccountsTokenInvalidatedEvent => Pt::ProtoOaAccountsTokenInvalidatedEvent,

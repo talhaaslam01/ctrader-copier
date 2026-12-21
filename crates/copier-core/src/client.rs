@@ -122,11 +122,22 @@ impl Client {
     ///
     /// Error responses (`ProtoOAErrorRes`, `ProtoOAOrderErrorEvent`) become [`Error`]s.
     pub async fn request<Req: OaMessage, Res: OaMessage>(&self, req: Req) -> Result<Res> {
-        let env = self.request_raw(&req).await?;
-        if let Some(err) = messages::as_error(&env) {
-            return Err(err);
+        // A rate-limited request (`BLOCKED_PAYLOAD_TYPE`, e.g. history requests,
+        // which have a much lower limit) was not processed, so it is safe to
+        // send again once the server says the payload type is unlocked.
+        const RETRIES: u32 = 3;
+        let mut attempt = 0;
+        loop {
+            let env = self.request_raw(&req).await?;
+            match messages::as_error(&env) {
+                Some(Error::Server { retry_after: Some(secs), .. }) if attempt < RETRIES => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_secs(secs.clamp(1, 5))).await;
+                }
+                Some(err) => return Err(err),
+                None => return messages::decode(&env),
+            }
         }
-        messages::decode(&env)
     }
 
     /// Sends `req` and returns the raw response envelope.

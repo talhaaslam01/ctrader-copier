@@ -57,7 +57,7 @@ pub struct FollowerSettings {
     #[serde(default)]
     pub max_lots: Option<f64>,
     /// Account size for the loss limits (FTMO's initial balance). Omit to use
-    /// the balance when the copier starts.
+    /// the account's first deposit as reported by cTrader.
     #[serde(default)]
     pub account_size: Option<f64>,
     /// Daily loss limit, % of account size below the day's starting balance
@@ -315,7 +315,7 @@ impl CopierSettings {
             out.push_str("# FTMO loss limits (% of account size); the day resets at midnight Prague time\n");
             match f.account_size {
                 Some(a) => out.push_str(&format!("account_size = {}\n", fmt_f64(a))),
-                None => out.push_str("# account_size = 100000.0   # default: balance when the copier starts\n"),
+                None => out.push_str("# account_size = 100000.0   # default: the account's first deposit (its initial balance)\n"),
             }
             out.push_str(&format!("daily_loss_limit_pct = {}\n", number_or_off_text(f.daily_loss_limit_pct)));
             out.push_str(&format!("max_loss_limit_pct = {}\n", number_or_off_text(f.max_loss_limit_pct)));

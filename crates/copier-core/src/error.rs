@@ -11,6 +11,9 @@ pub enum Error {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("history database: {0}")]
+    Database(#[from] rusqlite::Error),
+
     #[error("TLS error: {0}")]
     Tls(String),
 

@@ -9,6 +9,7 @@ pub mod config;
 pub mod copy;
 pub mod engine;
 pub mod error;
+pub mod history;
 pub mod messages;
 pub mod proto;
 pub mod session;

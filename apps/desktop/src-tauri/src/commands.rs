@@ -84,6 +84,12 @@ pub fn set_close_to_tray(state: State<'_, crate::CloseToTray>, enabled: bool) {
     state.0.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Copies, missed copies and stats for the History page.
+#[tauri::command]
+pub fn history(svc: State<'_, CopierService>, query: copier_core::history::HistoryQuery) -> Res<copier_core::history::HistoryReport> {
+    svc.history(query)
+}
+
 /// Whether a tray icon is visible (false e.g. under WSLg), so closing the
 /// window can keep the app running.
 #[tauri::command]

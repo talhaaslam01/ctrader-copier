@@ -34,6 +34,8 @@ pub struct RiskStatus {
     pub equity: f64,
     pub day_start_balance: f64,
     pub account_size: f64,
+    /// Where `account_size` came from.
+    pub account_size_source: AccountSizeSource,
     /// Equity level at which the daily limit is breached.
     pub daily_floor: Option<f64>,
     pub max_floor: Option<f64>,
@@ -42,6 +44,19 @@ pub struct RiskStatus {
     pub max_used_pct: Option<f64>,
     /// Why new copies are blocked, if they are.
     pub blocked: Option<String>,
+}
+
+/// Where the account size the limits are based on came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountSizeSource {
+    /// `account_size` in the follower's settings.
+    Settings,
+    /// The account's initial balance, from its first deposit (FTMO: the account size).
+    #[default]
+    InitialDeposit,
+    /// cTrader didn't report the first deposit: the balance when the copier started.
+    StartingBalance,
 }
 
 pub fn evaluate(i: RiskInputs, l: RiskLimits) -> RiskStatus {
@@ -77,6 +92,7 @@ pub fn evaluate(i: RiskInputs, l: RiskLimits) -> RiskStatus {
         equity: i.equity,
         day_start_balance: i.day_start_balance,
         account_size: i.account_size,
+        account_size_source: Default::default(),
         daily_floor,
         max_floor,
         daily_used_pct: daily_allowance.map(|a| used(i.day_start_balance - i.equity, a)),

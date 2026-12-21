@@ -10,6 +10,7 @@ use copier_core::auth::{self, TokenStore};
 use copier_core::config::{AppCredentials, ENV_CLIENT_ID, ENV_CLIENT_SECRET, ENV_REDIRECT_URI, Environment};
 use copier_core::engine::settings::CopierSettings;
 use copier_core::engine::{Engine, EngineEvent, EngineSetup, EngineSnapshot, FollowerAccount, Mode, runner};
+use copier_core::history::{History, HistoryQuery, HistoryReport};
 use copier_core::session::{self, Session};
 use copier_core::{AccountInfo, api};
 use serde::{Deserialize, Serialize};
@@ -158,6 +159,8 @@ pub struct CopierService {
     state: Arc<Mutex<State>>,
     /// Background task pushing live balances (see `monitor`).
     monitor: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// Trade history database, opened on first use.
+    history: Arc<Mutex<Option<History>>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -194,7 +197,7 @@ impl CopierService {
             commands: None,
             sign_in: None,
         };
-        Self { data_dir, sink, state: Arc::new(Mutex::new(state)), monitor: Arc::default() }
+        Self { data_dir, sink, state: Arc::new(Mutex::new(state)), monitor: Arc::default(), history: Arc::default() }
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -318,6 +321,49 @@ impl CopierService {
         if let Some(h) = self.monitor.lock().unwrap().take() {
             h.abort();
         }
+    }
+
+    // ---- trade history ----------------------------------------------------
+
+    /// Runs `f` on the history database (opened on first use). Failures are
+    /// reported once in the activity log; copying goes on without history.
+    fn with_history<T>(&self, f: impl FnOnce(&History) -> copier_core::Result<T>) -> Option<T> {
+        let result = {
+            let mut slot = self.history.lock().unwrap();
+            if slot.is_none() {
+                match History::open(&self.data_dir) {
+                    Ok(h) => *slot = Some(h),
+                    Err(e) => return self.history_failed(e.to_string()),
+                }
+            }
+            f(slot.as_ref().unwrap())
+        };
+        result.map_err(|e| self.history_failed::<()>(e.to_string())).ok()
+    }
+
+    fn history_failed<T>(&self, error: String) -> Option<T> {
+        let reported = self
+            .state
+            .lock()
+            .unwrap()
+            .activity
+            .iter()
+            .rev()
+            .take(50)
+            .any(|e| matches!(&e.event, EngineEvent::Warning { message } if message.starts_with("trade history")));
+        if !reported {
+            self.push_activity(EngineEvent::Warning { message: format!("trade history unavailable: {error}") });
+        }
+        None
+    }
+
+    /// Copies, missed copies and stats for the History page.
+    pub fn history(&self, query: HistoryQuery) -> Res<HistoryReport> {
+        let mut slot = self.history.lock().unwrap();
+        if slot.is_none() {
+            *slot = Some(History::open(&self.data_dir).map_err(err)?);
+        }
+        slot.as_ref().unwrap().query(&query).map_err(err)
     }
 
     // ---- accounts & settings --------------------------------------------
@@ -471,7 +517,12 @@ impl CopierService {
         let svc = self.clone();
         tokio::spawn(async move {
             while let Some(ev) = out_rx.recv().await {
-                svc.push_activity(ev);
+                // Copy records go to the history database, everything else to the activity log.
+                if let EngineEvent::History { record } = &ev {
+                    svc.with_history(|h| h.record(record));
+                } else {
+                    svc.push_activity(ev);
+                }
             }
         });
 
@@ -486,7 +537,10 @@ impl CopierService {
                 .collect(),
             clients,
         };
+        let follower_logins: Vec<i64> = setup.followers.iter().map(|f| f.login).collect();
         let engine = Engine::start(setup, out_tx).await.map_err(err)?;
+        let snapshot = engine.snapshot();
+        self.with_history(|h| h.reconcile_at_start(&snapshot, &follower_logins, now_ms()));
         let connector = session::SessionConnector { data_dir: self.data_dir.clone(), creds, accounts: resolved.all() };
         self.run_engine(engine, events, connector);
         Ok(())
@@ -623,6 +677,27 @@ mod tests {
 
     fn settings() -> CopierSettings {
         CopierSettings { master: 5_100_001, followers: vec![FollowerSettings::new(5_100_002)], names: Default::default() }
+    }
+
+    #[test]
+    fn history_is_stored_in_the_data_folder_and_queried() {
+        use copier_core::engine::HistoryEvent;
+        let (svc, rec, dir) = service();
+        let q = HistoryQuery { mode: Mode::Live, follower: None, since_ms: None };
+        assert!(svc.history(q.clone()).unwrap().copies.is_empty());
+        let skipped = HistoryEvent::CopySkipped {
+            mode: Mode::Live,
+            follower_login: 5_100_002,
+            master_position_id: 7,
+            symbol: Some("US100.cash".into()),
+            reason: "max open positions (5) reached".into(),
+            time_ms: 1_000,
+        };
+        assert!(svc.with_history(|h| h.record(&skipped)).is_some());
+        let report = svc.history(q).unwrap();
+        assert_eq!((report.skips.len(), report.total.missed), (1, 1));
+        assert!(dir.path().join(copier_core::history::FILE).exists());
+        assert!(rec.activity.lock().unwrap().is_empty(), "history records stay out of the activity log");
     }
 
     #[test]

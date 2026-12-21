@@ -33,13 +33,13 @@ pub struct FollowerView<'a> {
 /// always go through.
 fn new_exposure_blocked(plan: &mut Plan, f: &FollowerView<'_>, mid: i64) -> bool {
     if let Some(reason) = f.blocked {
-        plan.notice(f, mid, NoticeKind::Skipped, reason.to_owned());
+        plan.missed(f, mid, reason.to_owned());
         return true;
     }
     if let Some(max) = f.settings.max_open_positions
         && f.open_positions >= max as usize
     {
-        plan.notice(f, mid, NoticeKind::Skipped, format!("max open positions ({max}) reached"));
+        plan.missed(f, mid, format!("max open positions ({max}) reached"));
         return true;
     }
     false
@@ -167,6 +167,8 @@ pub struct Notice {
     pub master_position_id: i64,
     pub kind: NoticeKind,
     pub message: String,
+    /// The master trade is not copied to this follower (counts as a missed copy).
+    pub missed_copy: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -177,7 +179,12 @@ pub struct Plan {
 
 impl Plan {
     fn notice(&mut self, f: &FollowerView<'_>, master_position_id: i64, kind: NoticeKind, message: impl Into<String>) {
-        self.notices.push(Notice { account_id: f.account_id, master_position_id, kind, message: message.into() });
+        self.notices.push(Notice { account_id: f.account_id, master_position_id, kind, message: message.into(), missed_copy: false });
+    }
+
+    /// A skipped copy: the master trade (or pending order) is not copied to this follower.
+    fn missed(&mut self, f: &FollowerView<'_>, master_position_id: i64, message: impl Into<String>) {
+        self.notices.push(Notice { account_id: f.account_id, master_position_id, kind: NoticeKind::Skipped, message: message.into(), missed_copy: true });
     }
 }
 
@@ -247,7 +254,7 @@ pub fn plan_order(change: &OrderChange, followers: &[FollowerView<'_>]) -> Plan 
     for f in followers.iter().filter(|f| f.settings.enabled) {
         let Some(mid) = master.position_id else {
             if matches!(change, OrderChange::Placed(_)) {
-                plan.notice(f, master.order_id, NoticeKind::Skipped, "master order has no position id to link a copy to");
+                plan.missed(f, master.order_id, "master order has no position id to link a copy to");
             }
             continue;
         };
@@ -288,11 +295,11 @@ pub fn plan_order(change: &OrderChange, followers: &[FollowerView<'_>]) -> Plan 
 fn pending_order(plan: &mut Plan, f: &FollowerView<'_>, master: &OrderSnapshot, mid: i64, order_id: Option<i64>) -> Option<PendingOrder> {
     let symbol = f.symbol_name.unwrap_or("symbol");
     if !f.settings.copies_symbol(f.symbol_name) {
-        plan.notice(f, mid, NoticeKind::Skipped, format!("{symbol} is not in this follower's symbol list"));
+        plan.missed(f, mid, format!("{symbol} is not in this follower's symbol list"));
         return None;
     }
     let (Some(mspec), Some(spec)) = (f.master_spec, f.spec) else {
-        plan.notice(f, mid, NoticeKind::Skipped, format!("{symbol} is not available on this follower"));
+        plan.missed(f, mid, format!("{symbol} is not available on this follower"));
         return None;
     };
     let volume = match volume::follower_volume(master.volume, mspec, spec, &f.settings.volume_rules()) {
@@ -303,11 +310,11 @@ fn pending_order(plan: &mut Plan, f: &FollowerView<'_>, master: &OrderSnapshot, 
             volume
         }
         VolumeDecision::Skip(VolumeSkip::BelowMinimum { computed, min }) => {
-            plan.notice(f, mid, NoticeKind::Skipped, format!("{} lots after multiplier is below the minimum {} lots", lots(computed, spec), lots(min, spec)));
+            plan.missed(f, mid, format!("{} lots after multiplier is below the minimum {} lots", lots(computed, spec), lots(min, spec)));
             return None;
         }
         VolumeDecision::Skip(VolumeSkip::InvalidMultiplier) => {
-            plan.notice(f, mid, NoticeKind::Skipped, "invalid multiplier");
+            plan.missed(f, mid, "invalid multiplier");
             return None;
         }
     };
@@ -361,13 +368,13 @@ fn lots(v: i64, spec: &SymbolSpec) -> String {
 fn plan_open(plan: &mut Plan, f: &FollowerView<'_>, master: &PositionSnapshot, master_volume: i64, fill_price: Option<f64>) {
     let mid = master.position_id;
     if !f.settings.copies_symbol(f.symbol_name) {
-        return plan.notice(f, mid, NoticeKind::Skipped, format!("{} is not in this follower's symbol list", f.symbol_name.unwrap_or("symbol")));
+        return plan.missed(f, mid, format!("{} is not in this follower's symbol list", f.symbol_name.unwrap_or("symbol")));
     }
     let (Some(mspec), Some(spec)) = (f.master_spec, f.spec) else {
-        return plan.notice(f, mid, NoticeKind::Skipped, format!("{} is not available on this follower", f.symbol_name.unwrap_or("symbol")));
+        return plan.missed(f, mid, format!("{} is not available on this follower", f.symbol_name.unwrap_or("symbol")));
     };
     let Some(base_price) = fill_price.or(master.entry) else {
-        return plan.notice(f, mid, NoticeKind::Skipped, "master fill price unknown");
+        return plan.missed(f, mid, "master fill price unknown");
     };
 
     let volume = match volume::follower_volume(master_volume, mspec, spec, &f.settings.volume_rules()) {
@@ -390,15 +397,10 @@ fn plan_open(plan: &mut Plan, f: &FollowerView<'_>, master: &PositionSnapshot, m
             volume
         }
         VolumeDecision::Skip(VolumeSkip::BelowMinimum { computed, min }) => {
-            return plan.notice(
-                f,
-                mid,
-                NoticeKind::Skipped,
-                format!("{} lots after multiplier is below the minimum {} lots", lots(computed, spec), lots(min, spec)),
-            );
+            return plan.missed(f, mid, format!("{} lots after multiplier is below the minimum {} lots", lots(computed, spec), lots(min, spec)));
         }
         VolumeDecision::Skip(VolumeSkip::InvalidMultiplier) => {
-            return plan.notice(f, mid, NoticeKind::Skipped, "invalid multiplier");
+            return plan.missed(f, mid, "invalid multiplier");
         }
     };
 
@@ -434,16 +436,15 @@ fn missed_trade_allowed(plan: &mut Plan, f: &FollowerView<'_>, master: &Position
     let mid = master.position_id;
     let Some(limit) = f.settings.missed_trade_max_pips else { return true };
     let (Some(spec), Some(entry)) = (f.master_spec, master.entry) else {
-        plan.notice(f, mid, NoticeKind::Skipped, "opened while the copier was offline; entry price unknown");
+        plan.missed(f, mid, "opened while the copier was offline; entry price unknown");
         return false;
     };
     match missed.current_price {
         Some(price) if protection::within_pips(price, entry, limit, spec) => true,
         Some(price) => {
-            plan.notice(
+            plan.missed(
                 f,
                 mid,
-                NoticeKind::Skipped,
                 format!(
                     "opened while the copier was offline; the price moved {:.1} pips from the master's entry (limit {limit})",
                     spec.to_pips((price - entry).abs())
@@ -452,7 +453,7 @@ fn missed_trade_allowed(plan: &mut Plan, f: &FollowerView<'_>, master: &Position
             false
         }
         None => {
-            plan.notice(f, mid, NoticeKind::Skipped, "opened while the copier was offline; current price unavailable (market closed?)");
+            plan.missed(f, mid, "opened while the copier was offline; current price unavailable (market closed?)");
             false
         }
     }

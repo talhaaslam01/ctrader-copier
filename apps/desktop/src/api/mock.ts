@@ -223,13 +223,14 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
   };
   let paused = false;
   const risk = (): EngineSnapshot['risk'] => [
-    { login: FOLLOWER_A, balance: 100000, equity: 98760.4, dayStartBalance: 100000, accountSize: 100000, dailyFloor: 95000, maxFloor: 90000, dailyUsedPct: 24.8, maxUsedPct: 12.4, blocked: null },
+    { login: FOLLOWER_A, balance: 100000, equity: 98760.4, dayStartBalance: 100000, accountSize: 100000, accountSizeSource: 'initialDeposit', dailyFloor: 95000, maxFloor: 90000, dailyUsedPct: 24.8, maxUsedPct: 12.4, blocked: null },
     {
       login: FOLLOWER_B,
       balance: 200000,
       equity: 191400,
       dayStartBalance: 200000,
       accountSize: 200000,
+      accountSizeSource: 'settings',
       dailyFloor: 190000,
       maxFloor: 180000,
       dailyUsedPct: 86,

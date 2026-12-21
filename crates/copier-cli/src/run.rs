@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use copier_core::engine::planner::NoticeKind;
 use copier_core::engine::settings::{CopierSettings, FollowerSettings};
 use copier_core::engine::{Engine, EngineEvent, EngineSetup, FollowerAccount, Mode, runner};
+use copier_core::history::History;
 use copier_core::session::Session;
 use tokio::sync::mpsc;
 
@@ -71,18 +72,38 @@ pub async fn run(data_dir: &Path, live: bool) -> Result<()> {
     std::fs::create_dir_all(data_dir)?;
     let log_path = data_dir.join("copier.log");
     let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
+    let history = match History::open(data_dir) {
+        Ok(h) => Some(h),
+        Err(e) => {
+            eprintln!("⚠ trade history unavailable: {e}");
+            None
+        }
+    };
+    let follower_logins: Vec<i64> = setup.followers.iter().map(|f| f.login).collect();
+
+    banner(mode);
+    println!("Activity is also appended to {}. Press Ctrl+C to stop.\n", log_path.display());
     let (out_tx, mut out) = mpsc::unbounded_channel();
+    let engine = Engine::start(setup, out_tx).await?;
+    if let Some(h) = &history
+        && let Err(e) = h.reconcile_at_start(&engine.snapshot(), &follower_logins, now_ms())
+    {
+        eprintln!("⚠ trade history: {e}");
+    }
+    // Events print as they come; copy records go to the history database.
     let printer = tokio::spawn(async move {
         while let Some(ev) = out.recv().await {
+            if let EngineEvent::History { record } = &ev {
+                if let Some(h) = &history {
+                    let _ = h.record(record);
+                }
+                continue;
+            }
             let line = format_event(&ev);
             println!("{line}");
             let _ = writeln!(log, "{line}");
         }
     });
-
-    banner(mode);
-    println!("Activity is also appended to {}. Press Ctrl+C to stop.\n", log_path.display());
-    let engine = Engine::start(setup, out_tx).await?;
 
     let connector = copier_core::session::SessionConnector { data_dir: data_dir.to_path_buf(), creds: creds.clone(), accounts: resolved.all() };
     let result = runner::spawn_supervised(engine, events, connector, None)
@@ -154,5 +175,10 @@ fn format_event(ev: &EngineEvent) -> String {
             format!("[{ts}] RECONN   connection lost ({reason}); attempt {attempt} in {delay_secs}s")
         }
         EngineEvent::Reconnected { attempts } => format!("[{ts}] RECONN   reconnected after {attempts} attempt(s) and re-synced"),
+        EngineEvent::History { .. } => String::new(), // stored, not printed
     }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }

@@ -39,7 +39,7 @@ export interface FollowerSettings {
   /** Copy a trade the master opened while the copier was offline only within this many pips. */
   missed_trade_max_pips: number | null;
   max_lots: number | null;
-  /** FTMO account size for the loss limits; null = balance when the copier starts. */
+  /** FTMO account size for the loss limits; null = the account's first deposit, from cTrader. */
   account_size: number | null;
   /** % of account size; null = off. */
   daily_loss_limit_pct: number | null;
@@ -161,6 +161,8 @@ export interface RiskView {
   equity: number;
   dayStartBalance: number;
   accountSize: number;
+  /** Where the account size came from. */
+  accountSizeSource: 'settings' | 'initialDeposit' | 'startingBalance';
   dailyFloor: number | null;
   maxFloor: number | null;
   /** Share of the allowance used, in percent (100 = limit reached). */

@@ -40,6 +40,12 @@ function Meter({ label, pct, floor }: { label: string; pct: number | null; floor
   );
 }
 
+const SIZE_SOURCE: Record<RiskView['accountSizeSource'], string> = {
+  settings: 'copy settings',
+  initialDeposit: 'first deposit',
+  startingBalance: 'balance at start, set it in copy settings',
+};
+
 /** Per-follower FTMO loss-limit usage (shown while the copier runs). */
 export function RiskMeters({ risk }: { risk: RiskView[] }) {
   if (risk.length === 0) return null;
@@ -66,6 +72,9 @@ export function RiskMeters({ risk }: { risk: RiskView[] }) {
                 <Badge color="green">Within limits</Badge>
               )}
             </Group>
+            <Text size="xs" c={r.accountSizeSource === 'startingBalance' ? 'amber' : 'dimmed'} className="tabular" mt={-6} mb="sm" data-testid={`risk-basis-${r.login}`}>
+              Account size {formatMoney(r.accountSize)} ({SIZE_SOURCE[r.accountSizeSource]}) · day started at {formatMoney(r.dayStartBalance)}
+            </Text>
             <SimpleGrid cols={2} spacing="lg">
               <Meter label="Daily loss" pct={r.dailyUsedPct} floor={r.dailyFloor} />
               <Meter label="Max loss" pct={r.maxUsedPct} floor={r.maxFloor} />

@@ -7,7 +7,7 @@ use std::time::Duration;
 use copier_core::codec::OpenApiCodec;
 use copier_core::copy::SlTpMode;
 use copier_core::engine::settings::FollowerSettings;
-use copier_core::engine::{Engine, EngineEvent, EngineSetup, EngineSnapshot, FollowerAccount, Mode, runner};
+use copier_core::engine::{Engine, EngineEvent, EngineSetup, EngineSnapshot, FollowerAccount, HistoryEvent, Mode, runner};
 use copier_core::messages::{OaMessage, decode, envelope};
 use copier_core::proto::{self, ProtoMessage, ProtoOaExecutionType as Exec, ProtoOaOrderType, ProtoOaPositionStatus};
 use copier_core::{Client, ClientConfig, EventReceiver};
@@ -29,7 +29,12 @@ struct MockState {
     /// Balance and unrealized P/L per account, in cents (default 100,000.00 and 0).
     balances: HashMap<i64, i64>,
     pnl: HashMap<i64, i64>,
+    /// First deposit per account, in cents (default 100,000.00); made at REGISTERED_MS.
+    deposits: HashMap<i64, i64>,
 }
+
+/// When the mock accounts were registered (their first deposit).
+const REGISTERED_MS: i64 = 1_000;
 
 struct Mock {
     push: mpsc::UnboundedSender<ProtoMessage>,
@@ -102,7 +107,14 @@ fn spawn_mock_with_state(state: std::sync::Arc<std::sync::Mutex<MockState>>, rej
                 let balance = shared.lock().unwrap().balances.get(&r.ctid_trader_account_id).copied().unwrap_or(10_000_000);
                 envelope(&proto::ProtoOaTraderRes {
                     ctid_trader_account_id: r.ctid_trader_account_id,
-                    trader: proto::ProtoOaTrader { ctid_trader_account_id: r.ctid_trader_account_id, balance, money_digits: Some(2), deposit_asset_id: 1, ..Default::default() },
+                    trader: proto::ProtoOaTrader {
+                        ctid_trader_account_id: r.ctid_trader_account_id,
+                        balance,
+                        money_digits: Some(2),
+                        deposit_asset_id: 1,
+                        registration_timestamp: Some(REGISTERED_MS),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 }, None)
             } else if pt == proto::ProtoOaGetPositionUnrealizedPnLReq::PAYLOAD_TYPE {
@@ -117,6 +129,20 @@ fn spawn_mock_with_state(state: std::sync::Arc<std::sync::Mutex<MockState>>, rej
             } else if pt == proto::ProtoOaDealListReq::PAYLOAD_TYPE {
                 let r: proto::ProtoOaDealListReq = decode(&req).unwrap();
                 envelope(&proto::ProtoOaDealListRes { ctid_trader_account_id: r.ctid_trader_account_id, has_more: false, ..Default::default() }, None)
+            } else if pt == proto::ProtoOaCashFlowHistoryListReq::PAYLOAD_TYPE {
+                let r: proto::ProtoOaCashFlowHistoryListReq = decode(&req).unwrap();
+                let deposit = shared.lock().unwrap().deposits.get(&r.ctid_trader_account_id).copied().unwrap_or(10_000_000);
+                let first = proto::ProtoOaDepositWithdraw {
+                    operation_type: proto::ProtoOaChangeBalanceType::BalanceDeposit as i32,
+                    balance: deposit,
+                    delta: deposit,
+                    change_balance_timestamp: REGISTERED_MS,
+                    balance_version: Some(1),
+                    money_digits: Some(2),
+                    ..Default::default()
+                };
+                let in_window = (r.from_timestamp..r.to_timestamp).contains(&REGISTERED_MS);
+                envelope(&proto::ProtoOaCashFlowHistoryListRes { ctid_trader_account_id: r.ctid_trader_account_id, deposit_withdraw: in_window.then_some(first).into_iter().collect(), ..Default::default() }, None)
             } else if pt == proto::ProtoOaGetTickDataReq::PAYLOAD_TYPE {
                 let r: proto::ProtoOaGetTickDataReq = decode(&req).unwrap();
                 let price = shared.lock().unwrap().price;
@@ -353,6 +379,104 @@ async fn dry_run_copy_takes_its_own_tp_level_when_the_masters_fills() {
     assert!(acts[2].1.starts_with("CLOSE 0.50 lots of position sim#1"), "only what is left: {acts:?}");
     assert_eq!(acts.len(), 3, "{acts:?}");
     assert!(mock.trading.try_recv().is_err(), "dry-run sends nothing");
+}
+
+fn history(events: &[EngineEvent]) -> Vec<HistoryEvent> {
+    events.iter().filter_map(|e| if let EngineEvent::History { record } = e { Some(record.clone()) } else { None }).collect()
+}
+
+#[tokio::test]
+async fn live_copies_are_recorded_with_slippage_latency_and_pnl() {
+    let (client, mut events, mut mock) = spawn_mock(HashMap::new(), false);
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::Live, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    drain(&mut out);
+
+    // Master BUY 1.00 @ 1.1; the copy fills 1.5 pips worse, 180 ms later.
+    let open = position(100, LOT, 1.1, None, None, None);
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, open.clone(), Some((ProtoOaOrderType::Market, false)), Some((1.1, 1_000)))).unwrap();
+    settle(&mut engine, &mut events).await;
+    let _order = next_trading(&mut mock).await;
+    let copy = position(555, LOT, 1.10015, None, None, Some("cpy:100"));
+    mock.push.send(exec_event(FOLLOWER, Exec::OrderFilled, copy.clone(), Some((ProtoOaOrderType::MarketRange, false)), Some((1.10015, 1_180)))).unwrap();
+    settle(&mut engine, &mut events).await;
+    match history(&drain(&mut out)).as_slice() {
+        [HistoryEvent::CopyOpened { mode: Mode::Live, follower_login: 5_100_002, follower_position_id: 555, master_position_id: 100, lots, master_price, fill_price, slippage_pips, latency_ms, time_ms, .. }] => {
+            assert_eq!((*lots, *master_price, *fill_price, *latency_ms, *time_ms), (1.0, Some(1.1), Some(1.10015), Some(180), 1_180));
+            assert!((slippage_pips.unwrap() - 1.5).abs() < 1e-9, "{slippage_pips:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // The copy closes in two steps; each closing deal carries its realized P/L.
+    let close_deal = |volume: i64, gross: i64, time: i64| proto::ProtoOaDeal {
+        execution_price: Some(1.102),
+        execution_timestamp: time,
+        close_position_detail: Some(proto::ProtoOaClosePositionDetail { gross_profit: gross, commission: -150, swap: 0, closed_volume: Some(volume), money_digits: Some(2), ..Default::default() }),
+        ..Default::default()
+    };
+    let mut half = copy.clone();
+    half.trade_data.volume = LOT / 2;
+    let ev = proto::ProtoOaExecutionEvent {
+        ctid_trader_account_id: FOLLOWER,
+        execution_type: Exec::OrderFilled as i32,
+        position: Some(half),
+        order: Some(proto::ProtoOaOrder { order_type: ProtoOaOrderType::Market as i32, closing_order: Some(true), ..Default::default() }),
+        deal: Some(close_deal(LOT / 2, 9_250, 2_000)),
+        ..Default::default()
+    };
+    mock.push.send(envelope(&ev, None)).unwrap();
+    let mut gone = copy;
+    (gone.trade_data.volume, gone.position_status) = (0, ProtoOaPositionStatus::PositionStatusCreated as i32);
+    let ev = proto::ProtoOaExecutionEvent { position: Some(gone), deal: Some(close_deal(LOT / 2, 10_000, 3_000)), ..ev };
+    mock.push.send(envelope(&ev, None)).unwrap();
+    settle(&mut engine, &mut events).await;
+    match history(&drain(&mut out)).as_slice() {
+        [HistoryEvent::CopyClosed { lots: l1, pnl: p1, full: false, .. }, HistoryEvent::CopyClosed { lots: l2, pnl: p2, full: true, time_ms: 3_000, .. }] => {
+            assert_eq!((*l1, *p1, *l2, *p2), (0.5, Some(91.0), 0.5, Some(98.5)));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn missed_copies_are_recorded() {
+    let mut settings = FollowerSettings::new(5_100_002);
+    settings.symbols = Some(vec!["XAUUSD".into()]);
+    let (client, mut events, mut mock) = spawn_mock(HashMap::new(), false);
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::Live, &client, settings), out_tx).await.unwrap();
+    drain(&mut out);
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, position(200, LOT, 1.1, None, None, None), Some((ProtoOaOrderType::Market, false)), Some((1.1, 4_000)))).unwrap();
+    settle(&mut engine, &mut events).await;
+    match history(&drain(&mut out)).as_slice() {
+        [HistoryEvent::CopySkipped { mode: Mode::Live, follower_login: 5_100_002, master_position_id: 200, symbol, reason, .. }] => {
+            assert_eq!(symbol.as_deref(), Some("EURUSD"));
+            assert!(reason.contains("symbol list"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(mock.trading.try_recv().is_err(), "nothing sent");
+}
+
+#[tokio::test]
+async fn dry_run_copies_are_recorded_as_simulated() {
+    let (client, mut events, mut mock) = spawn_mock(HashMap::new(), false);
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::DryRun, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    drain(&mut out);
+    let open = position(100, LOT, 1.1, None, None, None);
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, open.clone(), Some((ProtoOaOrderType::Market, false)), Some((1.1, 1_000)))).unwrap();
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, closed(open), Some((ProtoOaOrderType::Market, true)), None)).unwrap();
+    settle(&mut engine, &mut events).await;
+    match history(&drain(&mut out)).as_slice() {
+        [
+            HistoryEvent::CopyOpened { mode: Mode::DryRun, follower_position_id: -1, slippage_pips: None, latency_ms: None, fill_price: Some(_), .. },
+            HistoryEvent::CopyClosed { mode: Mode::DryRun, follower_position_id: -1, pnl: None, full: true, .. },
+        ] => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(mock.trading.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -852,6 +976,30 @@ async fn daily_loss_guard_stops_new_copies() {
     mock.push.send(exec_event(MASTER, Exec::OrderFilled, position(101, LOT, 1.1, None, None, None), None, Some((1.1, 1)))).unwrap();
     settle(&mut engine, &mut events).await;
     let _open: proto::ProtoOaNewOrderReq = decode(&next_trading(&mut mock).await).unwrap();
+}
+
+#[tokio::test]
+async fn max_loss_is_static_from_the_initial_deposit() {
+    // The follower started as a 100,000.00 account and is down to 92,000.00 when the
+    // copier starts. FTMO's max loss stays at 90,000.00 (10% of the initial balance),
+    // not 10% below the balance at start.
+    let state = std::sync::Arc::new(std::sync::Mutex::new(MockState::default()));
+    state.lock().unwrap().balances.insert(FOLLOWER, 9_200_000);
+    let (client, _events, _mock) = spawn_mock_with_state(state.clone(), false);
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    let engine = Engine::start(setup(Mode::DryRun, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    let risk = &engine.snapshot().risk[0];
+    assert_eq!((risk.status.account_size, risk.status.max_floor), (100_000.0, Some(90_000.0)));
+    assert_eq!(risk.status.account_size_source, copier_core::engine::risk::AccountSizeSource::InitialDeposit);
+    assert_eq!(risk.status.daily_floor, Some(92_000.0 - 5_000.0), "5% of the initial balance below the start-of-day balance");
+    assert!((risk.status.max_used_pct.unwrap() - 80.0).abs() < 1e-9, "8,000 of the 10,000 allowance lost");
+    assert!(risk.status.blocked.is_none(), "92,000 is still above the guard line (90,000 floor + 1% buffer = 91,000)");
+
+    // Down to 90,900: inside the buffer, new copies stop.
+    state.lock().unwrap().balances.insert(FOLLOWER, 9_090_000);
+    let mut engine = engine;
+    engine.refresh_risk().await;
+    assert!(engine.snapshot().risk[0].status.blocked.as_deref().is_some_and(|r| r.contains("max loss")));
 }
 
 #[tokio::test]

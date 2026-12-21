@@ -39,8 +39,10 @@ const PAUSED_REASON: &str = "copying is paused (panic button); restart the copie
 struct RiskBase {
     day_start_ms: i64,
     day_start_balance: f64,
-    /// Balance when the copier started, used if `account_size` isn't set.
-    initial_balance: f64,
+    /// The size the FTMO limits are a percentage of: `account_size` from the
+    /// settings, else the account's first deposit, else the balance at start.
+    account_size: f64,
+    account_size_source: risk::AccountSizeSource,
 }
 use planner::{Action, FollowerView, NoticeKind, Plan};
 use settings::FollowerSettings;
@@ -90,6 +92,59 @@ pub enum EngineEvent {
     /// Reconnected and re-synced.
     Reconnected { attempts: u32 },
     Warning { message: String },
+    /// A record for the trade history (stored, not shown in the activity log).
+    History { record: HistoryEvent },
+}
+
+/// Copy lifecycle records for the trade history database.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum HistoryEvent {
+    /// A follower copy filled (live) or was simulated (dry run).
+    CopyOpened {
+        mode: Mode,
+        follower_login: i64,
+        follower_position_id: i64,
+        master_position_id: i64,
+        symbol: String,
+        side: Side,
+        lots: f64,
+        /// The master position's fill price, if known.
+        master_price: Option<f64>,
+        fill_price: Option<f64>,
+        /// How much worse than the master the copy filled (negative = better). Live only.
+        slippage_pips: Option<f64>,
+        /// Master fill → follower fill. Live only.
+        latency_ms: Option<i64>,
+        time_ms: i64,
+    },
+    /// (Part of) a copy closed.
+    CopyClosed {
+        mode: Mode,
+        follower_login: i64,
+        follower_position_id: i64,
+        master_position_id: i64,
+        lots: f64,
+        close_price: Option<f64>,
+        /// Realized net P/L in the deposit currency (gross + swap + commission); live only.
+        pnl: Option<f64>,
+        /// The whole position is now closed.
+        full: bool,
+        time_ms: i64,
+    },
+    /// A master trade or pending order was not copied to a follower (a missed copy).
+    CopySkipped {
+        mode: Mode,
+        follower_login: i64,
+        master_position_id: i64,
+        symbol: Option<String>,
+        reason: String,
+        time_ms: i64,
+    },
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
 /// A position as shown in the UI.
@@ -305,6 +360,16 @@ impl Engine {
             let orders: Vec<_> = rec.order.iter().filter_map(|o| OrderSnapshot::from_proto(f.account_id, o)).filter(|o| o.copied_from().is_some()).collect();
             let symbols: Vec<i64> = positions.iter().map(|p| p.symbol_id).chain(orders.iter().map(|o| o.symbol_id)).collect();
             self.catalog.ensure_specs(&client, f.account_id, &symbols).await?;
+            // Copies that closed while disconnected (P/L not seen).
+            let gone: Vec<PositionSnapshot> = self
+                .book
+                .all()
+                .filter(|p| p.account_id == f.account_id && p.position_id > 0 && !positions.iter().any(|n| n.position_id == p.position_id))
+                .cloned()
+                .collect();
+            for p in &gone {
+                self.record_close(Mode::Live, p, p.volume, None, true);
+            }
             self.book.replace_real(f.account_id, positions, orders);
         }
 
@@ -398,21 +463,37 @@ impl Engine {
                     Some(b) if b.day_start_ms == day_start_ms => b.day_start_balance,
                     _ => client.balance_since(f.account_id, day_start_ms, balance).await?,
                 };
-                Ok::<_, Error>((balance, equity, day_start_balance))
+                // Looked up once per run; FTMO's limits never move with the current balance.
+                let size = match (self.risk_base.get(&f.account_id), f.settings.account_size) {
+                    (Some(b), _) => (b.account_size, b.account_size_source),
+                    (None, Some(size)) => (size, risk::AccountSizeSource::Settings),
+                    (None, None) => match client.initial_balance(f.account_id).await? {
+                        Some(initial) if initial > 0.0 => (initial, risk::AccountSizeSource::InitialDeposit),
+                        _ => (balance, risk::AccountSizeSource::StartingBalance),
+                    },
+                };
+                Ok::<_, Error>((balance, equity, day_start_balance, size))
             }
             .await;
-            let (balance, equity, day_start_balance) = match measured {
+            let (balance, equity, day_start_balance, (account_size, account_size_source)) = match measured {
                 Ok(v) => v,
                 Err(e) => {
                     tracing::warn!("risk refresh for {} failed: {e}", f.login);
                     continue;
                 }
             };
-            let base = self.risk_base.entry(f.account_id).or_insert(RiskBase { day_start_ms, day_start_balance, initial_balance: balance });
+            if !self.risk_base.contains_key(&f.account_id) && account_size_source == risk::AccountSizeSource::StartingBalance {
+                self.warn(format!(
+                    "follower {}: cTrader didn't report the account's first deposit, so its loss limits use the balance at start ({account_size:.2}). Set the account size in Copy settings.",
+                    f.login
+                ));
+            }
+            let base = self.risk_base.entry(f.account_id).or_insert(RiskBase { day_start_ms, day_start_balance, account_size, account_size_source });
             base.day_start_ms = day_start_ms;
             base.day_start_balance = day_start_balance;
-            let inputs = risk::RiskInputs { balance, equity, day_start_balance, account_size: f.settings.account_size.unwrap_or(base.initial_balance) };
-            let status = risk::evaluate(inputs, f.settings.risk_limits());
+            let inputs = risk::RiskInputs { balance, equity, day_start_balance, account_size };
+            let mut status = risk::evaluate(inputs, f.settings.risk_limits());
+            status.account_size_source = account_size_source;
             let was = self.risk.get(&f.account_id).and_then(|r| r.blocked.clone());
             match (&was, &status.blocked) {
                 (None, Some(reason)) => self.warn(format!("follower {}: {reason}. New trades are not copied to it.", f.login)),
@@ -569,6 +650,7 @@ impl Engine {
         {
             for account in self.followers.iter().map(|f| f.account_id).collect::<Vec<_>>() {
                 for filled in self.book.fill_simulated_pending(account, pos.position_id) {
+                    self.record_open(Mode::DryRun, &filled, filled.volume, filled.entry, None, None);
                     let lots = self.lots(account, filled.symbol_id, filled.volume);
                     self.emit(EngineEvent::Action {
                         mode: Mode::DryRun,
@@ -591,6 +673,7 @@ impl Engine {
                 self.follower_views(pos.symbol_id, pos.position_id).iter().filter_map(|v| v.spec.map(|s| (v.account_id, s.point_size() / 2.0))).collect();
             for (account, tolerance) in tolerances {
                 for (copy, level) in self.book.fill_simulated_tp_levels(account, pos.position_id, &pos.protection.tp_levels, tolerance) {
+                    self.record_close(Mode::DryRun, &copy, level.volume, None, copy.volume <= 0);
                     let lots = self.lots(account, copy.symbol_id, level.volume);
                     let left = if copy.volume > 0 { format!("{} left", self.lots(account, copy.symbol_id, copy.volume)) } else { "now closed".into() };
                     self.emit(EngineEvent::Action {
@@ -663,7 +746,7 @@ impl Engine {
         let account = e.ctid_trader_account_id;
         self.book.apply_order(account, e);
         match self.book.apply(account, e) {
-            FollowerUpdate::Filled { position, deal_time_ms, .. } => {
+            FollowerUpdate::Filled { position, previous_volume, deal_time_ms } => {
                 let mid = position.copied_from().unwrap_or_default();
                 let latency_ms = deal_time_ms.zip(self.master_fill_ms.get(&mid).copied()).map(|(f, m)| f - m);
                 self.emit(EngineEvent::FollowerFilled {
@@ -673,17 +756,24 @@ impl Engine {
                     latency_ms,
                 });
                 self.ensure_spec(account, position.symbol_id).await;
+                let fill_price = e.deal.as_ref().and_then(|d| d.execution_price).or(position.entry);
+                self.record_open(Mode::Live, &position, position.volume - previous_volume, fill_price, deal_time_ms, latency_ms);
                 if let Some(action) = self.post_fill_amend(&position) {
                     self.execute(Plan { actions: vec![action], notices: Vec::new() }).await;
                 }
             }
             FollowerUpdate::Closed(p) => {
+                self.record_close(Mode::Live, &p, p.volume, e.deal.as_ref(), true);
                 let login = self.login(account);
                 self.emit(EngineEvent::Notice {
                     login,
                     kind: NoticeKind::Info,
                     message: format!("position #{} (copy of master #{}) closed", p.position_id, p.copied_from().unwrap_or_default()),
                 });
+            }
+            // A partial close realizes part of the P/L.
+            FollowerUpdate::Changed(p) if e.deal.as_ref().is_some_and(|d| d.close_position_detail.is_some()) => {
+                self.record_close(Mode::Live, &p, 0, e.deal.as_ref(), false);
             }
             FollowerUpdate::Changed(_) | FollowerUpdate::None => {}
         }
@@ -702,6 +792,9 @@ impl Engine {
 
     async fn execute(&mut self, plan: Plan) {
         for n in plan.notices {
+            if n.missed_copy {
+                self.record_skip(n.account_id, n.master_position_id, &n.message);
+            }
             let login = self.login(n.account_id);
             self.emit(EngineEvent::Notice { login, kind: n.kind, message: format!("master #{}: {}", n.master_position_id, n.message) });
         }
@@ -712,7 +805,17 @@ impl Engine {
             Mode::DryRun => {
                 for action in plan.actions {
                     self.emit_action(Mode::DryRun, &action);
-                    if let Some(simulated) = self.book.simulate(&action)
+                    let before = match &action {
+                        Action::Close(c) => self.book.get(c.account_id, c.position_id).cloned(),
+                        _ => None,
+                    };
+                    let simulated = self.book.simulate(&action);
+                    match (&action, &simulated, before) {
+                        (Action::Open(o), Some(sim), _) => self.record_open(Mode::DryRun, sim, o.volume, Some(o.base_price), None, None),
+                        (Action::Close(c), _, Some(prev)) => self.record_close(Mode::DryRun, &prev, c.volume, None, c.full || c.volume >= prev.volume),
+                        _ => {}
+                    }
+                    if let Some(simulated) = simulated
                         && let Some(amend) = self.post_fill_amend(&simulated)
                     {
                         self.emit_action(Mode::DryRun, &amend);
@@ -746,6 +849,9 @@ impl Engine {
                     match result {
                         Ok(()) => self.emit_action(Mode::Live, &action),
                         Err(error) => {
+                            if let Action::Open(_) | Action::PlacePending(_) = &action {
+                                self.record_skip(action.account_id(), action.master_position_id(), &format!("order rejected: {error}"));
+                            }
                             let login = self.login(action.account_id());
                             let description = self.describe(&action);
                             self.emit(EngineEvent::ActionFailed { login, description, error });
@@ -771,6 +877,74 @@ impl Engine {
 
     fn emit(&self, event: EngineEvent) {
         let _ = self.out.send(event);
+    }
+
+    /// History: a copy opened, or added `volume`.
+    fn record_open(&self, mode: Mode, position: &PositionSnapshot, volume: i64, fill_price: Option<f64>, time_ms: Option<i64>, latency_ms: Option<i64>) {
+        let Some(mid) = position.copied_from() else { return };
+        let spec = self.catalog.spec(position.account_id, position.symbol_id);
+        let master_price = self.master.get(mid).and_then(|m| m.entry);
+        let slippage_pips = match (mode, master_price, fill_price, spec) {
+            (Mode::Live, Some(m), Some(f), Some(spec)) => Some(spec.to_pips((f - m) * position.side.sign())),
+            _ => None,
+        };
+        self.emit(EngineEvent::History {
+            record: HistoryEvent::CopyOpened {
+                mode,
+                follower_login: self.login(position.account_id),
+                follower_position_id: position.position_id,
+                master_position_id: mid,
+                symbol: self.symbol_label(position.account_id, position.symbol_id),
+                side: position.side,
+                lots: spec.map_or(0.0, |s| s.volume_to_lots(volume)),
+                master_price,
+                fill_price,
+                slippage_pips,
+                latency_ms,
+                time_ms: time_ms.unwrap_or_else(now_ms),
+            },
+        });
+    }
+
+    /// History: a master trade or pending order not copied to a follower.
+    fn record_skip(&self, account_id: i64, master_position_id: i64, reason: &str) {
+        let symbol_id = self
+            .master
+            .get(master_position_id)
+            .map(|p| p.symbol_id)
+            .or_else(|| self.orders.all().find(|o| o.position_id == Some(master_position_id) || o.order_id == master_position_id).map(|o| o.symbol_id));
+        self.emit(EngineEvent::History {
+            record: HistoryEvent::CopySkipped {
+                mode: self.mode,
+                follower_login: self.login(account_id),
+                master_position_id,
+                symbol: symbol_id.map(|s| self.symbol_label(self.master_id, s)),
+                reason: reason.to_owned(),
+                time_ms: now_ms(),
+            },
+        });
+    }
+
+    /// History: `volume` of a copy closed; P/L comes from the closing deal (live).
+    fn record_close(&self, mode: Mode, position: &PositionSnapshot, volume: i64, deal: Option<&proto::ProtoOaDeal>, full: bool) {
+        let Some(mid) = position.copied_from() else { return };
+        let detail = deal.and_then(|d| d.close_position_detail.as_ref());
+        let pnl = detail.map(|c| crate::api::money(c.gross_profit + c.swap + c.commission + c.pnl_conversion_fee.unwrap_or(0), c.money_digits));
+        let volume = detail.and_then(|c| c.closed_volume).unwrap_or(volume);
+        let spec = self.catalog.spec(position.account_id, position.symbol_id);
+        self.emit(EngineEvent::History {
+            record: HistoryEvent::CopyClosed {
+                mode,
+                follower_login: self.login(position.account_id),
+                follower_position_id: position.position_id,
+                master_position_id: mid,
+                lots: spec.map_or(0.0, |s| s.volume_to_lots(volume)),
+                close_price: deal.and_then(|d| d.execution_price),
+                pnl,
+                full,
+                time_ms: deal.map_or_else(now_ms, |d| d.execution_timestamp),
+            },
+        });
     }
 
     fn client(&self, account_id: i64) -> Result<&Client> {

@@ -411,11 +411,12 @@ export function Followers() {
               Loss limits (FTMO)
             </Text>
             <Text size="xs" c="dimmed" mb="sm">
-              New trades stop being copied to this account when its equity gets within the buffer of a limit. Closes and SL/TP changes still go through. The day
-              resets at midnight Prague time.
+              As FTMO: the daily limit is the balance at midnight Prague time minus a share of the account size, the max limit a fixed share below the
+              account size. Leave the account size empty to use the account&apos;s first deposit. New trades stop being copied when equity gets within the
+              buffer of a limit; closes and SL/TP changes still go through.
             </Text>
             <SimpleGrid cols={{ base: 1, sm: 2, lg: 5 }} spacing="md">
-              <NumberInput label="Account size" min={1} step={1000} thousandSeparator="," placeholder="Balance at start" {...form.getInputProps(`followers.${i}.accountSize`)} />
+              <NumberInput label="Account size" min={1} step={1000} thousandSeparator="," placeholder="From first deposit" {...form.getInputProps(`followers.${i}.accountSize`)} />
               <NumberInput label="Daily loss limit" min={0} max={100} step={0.5} decimalScale={2} suffix=" %" placeholder="Off" {...form.getInputProps(`followers.${i}.dailyPct`)} />
               <NumberInput label="Max loss limit" min={0} max={100} step={0.5} decimalScale={2} suffix=" %" placeholder="Off" {...form.getInputProps(`followers.${i}.maxPct`)} />
               <NumberInput label="Safety buffer" min={0} step={0.25} decimalScale={2} suffix=" %" {...form.getInputProps(`followers.${i}.bufferPct`)} />

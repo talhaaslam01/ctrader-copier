@@ -222,3 +222,41 @@ async fn subscribes_to_extended_execution_events() {
     client.subscribe_all_execution_events(77).await.unwrap();
     srv.await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn rate_limited_requests_are_retried_after_the_given_wait() {
+    let (client, _events, mut server) = setup(quiet_config());
+    let srv = tokio::spawn(async move {
+        for _ in 0..2 {
+            let req = next_request(&mut server).await;
+            reply(&mut server, &req, &proto::ProtoOaErrorRes {
+                error_code: "BLOCKED_PAYLOAD_TYPE".into(),
+                description: Some("You are being rate limited".into()),
+                retry_after: Some(1),
+                ..Default::default()
+            })
+            .await;
+        }
+        let req = next_request(&mut server).await;
+        reply(&mut server, &req, &proto::ProtoOaVersionRes { version: "93".into(), ..Default::default() }).await;
+        server
+    });
+    let started = tokio::time::Instant::now();
+    assert_eq!(client.version().await.unwrap(), "93");
+    assert!(started.elapsed() >= Duration::from_secs(2), "waited as asked before each retry");
+    srv.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn rate_limit_gives_up_after_three_retries() {
+    let (client, _events, mut server) = setup(quiet_config());
+    let srv = tokio::spawn(async move {
+        for _ in 0..4 {
+            let req = next_request(&mut server).await;
+            reply(&mut server, &req, &proto::ProtoOaErrorRes { error_code: "BLOCKED_PAYLOAD_TYPE".into(), retry_after: Some(1), ..Default::default() }).await;
+        }
+        server
+    });
+    assert!(matches!(client.version().await, Err(Error::Server { ref code, .. }) if code == "BLOCKED_PAYLOAD_TYPE"));
+    srv.await.unwrap();
+}
