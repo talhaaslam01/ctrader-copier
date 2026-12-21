@@ -2,6 +2,7 @@
 // scripted stream of master trades. Used for UI development, tests and
 // screenshots. It never talks to cTrader.
 import type { Backend, BackendHandlers } from './backend';
+import { queryHistory, sampleHistory } from './mockHistory';
 import type {
   AccountLive,
   AccountSummary,
@@ -210,6 +211,7 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
   let sim: Sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: 1 };
   let stepIndex = 0;
   const listeners = new Set<BackendHandlers>();
+  const history = sampleHistory([FOLLOWER_A, FOLLOWER_B]);
   const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
 
   const push = (event: EngineEvent, timeMs = Date.now()) => {
@@ -306,6 +308,10 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
       sentNotifications.push({ title, body });
     },
     async setCloseToTray() {},
+    async history(query) {
+      await delay(150);
+      return queryHistory(history, query);
+    },
     async trayAvailable() {
       return opts.trayAvailable ?? true;
     },

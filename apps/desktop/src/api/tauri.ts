@@ -38,6 +38,7 @@ export const tauriBackend: Backend = {
   },
   setCloseToTray: (enabled) => invoke('set_close_to_tray', { enabled }),
   trayAvailable: () => invoke('tray_available'),
+  history: (query) => invoke('history', { query }),
   appVersion: () => invoke('app_version'),
   checkForUpdate: () => invoke('check_for_update'),
   openUrl: (url) => openUrl(url),

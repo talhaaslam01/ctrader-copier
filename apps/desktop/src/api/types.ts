@@ -198,3 +198,74 @@ export interface UpdateCheck {
   latest: ReleaseInfo | null;
   updateAvailable: boolean;
 }
+
+// ---- trade history (history.db) -------------------------------------------
+
+export interface HistoryQuery {
+  mode: Mode;
+  /** One follower's login, or null for all. */
+  follower: number | null;
+  /** Only records from this time on (Unix ms). */
+  sinceMs: number | null;
+}
+
+/** One follower copy and its result. */
+export interface CopyRecord {
+  id: number;
+  mode: Mode;
+  followerLogin: number;
+  followerPositionId: number;
+  masterPositionId: number;
+  symbol: string;
+  side: 'Buy' | 'Sell';
+  lots: number;
+  masterPrice: number | null;
+  fillPrice: number | null;
+  /** Pips worse than the master's fill (negative = better). Live only. */
+  slippagePips: number | null;
+  /** Master fill → follower fill. Live only. */
+  latencyMs: number | null;
+  openedMs: number;
+  closedLots: number;
+  closePrice: number | null;
+  /** Realized net P/L so far; null if not known (dry run, closed while off). */
+  pnl: number | null;
+  /** null while (part of) the copy is open. */
+  closedMs: number | null;
+  note: string | null;
+}
+
+/** A master trade that was not copied to a follower. */
+export interface SkipRecord {
+  id: number;
+  mode: Mode;
+  followerLogin: number;
+  masterPositionId: number;
+  symbol: string | null;
+  reason: string;
+  timeMs: number;
+}
+
+/** Totals for one follower (followerLogin 0 = all followers). */
+export interface HistoryStats {
+  followerLogin: number;
+  copies: number;
+  open: number;
+  closed: number;
+  netPnl: number | null;
+  wins: number;
+  losses: number;
+  avgSlippagePips: number | null;
+  maxSlippagePips: number | null;
+  latencyMedianMs: number | null;
+  latencyP95Ms: number | null;
+  missed: number;
+}
+
+export interface HistoryReport {
+  /** Newest first, at most 500. */
+  copies: CopyRecord[];
+  skips: SkipRecord[];
+  followers: HistoryStats[];
+  total: HistoryStats;
+}

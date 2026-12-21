@@ -1,6 +1,6 @@
 import { AppShell, Badge, Box, Group, MantineProvider, NavLink, ScrollArea, Stack, Text } from '@mantine/core';
 import { Notifications } from '@mantine/notifications';
-import { IconActivity, IconChartCandle, IconLayoutDashboard, IconSettings, IconUsersGroup } from '@tabler/icons-react';
+import { IconActivity, IconChartCandle, IconHistory, IconLayoutDashboard, IconSettings, IconUsersGroup } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 import type { Backend } from './api/backend';
 import { AlertsListener } from './components/AlertsListener';
@@ -11,6 +11,7 @@ import { NavContext, type Page } from './nav';
 import { Activity } from './pages/Activity';
 import { Dashboard } from './pages/Dashboard';
 import { Followers } from './pages/Followers';
+import { History } from './pages/History';
 import { Positions } from './pages/Positions';
 import { Settings } from './pages/Settings';
 import { CopierProvider, useCopier } from './state/CopierContext';
@@ -23,6 +24,7 @@ const PAGES: { id: Page; label: string; icon: typeof IconActivity }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: IconLayoutDashboard },
   { id: 'followers', label: 'Copy settings', icon: IconUsersGroup },
   { id: 'positions', label: 'Positions', icon: IconChartCandle },
+  { id: 'history', label: 'History', icon: IconHistory },
   { id: 'activity', label: 'Activity', icon: IconActivity },
   { id: 'settings', label: 'Settings', icon: IconSettings },
 ];
@@ -97,6 +99,7 @@ function Shell() {
             {page === 'dashboard' && <Dashboard />}
             {page === 'followers' && <Followers />}
             {page === 'positions' && <Positions />}
+            {page === 'history' && <History />}
             {page === 'activity' && <Activity />}
             {page === 'settings' && <Settings />}
           </Box>

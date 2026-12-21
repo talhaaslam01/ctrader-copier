@@ -128,6 +128,24 @@ describe('App (mock backend)', () => {
     expect(screen.queryByText(/Equity\s+10,3/)).not.toBeInTheDocument();
   });
 
+  it('shows the trade history with stats, missed copies and filters', async () => {
+    window.localStorage.clear();
+    const backend = createMockBackend({ autoplay: false });
+    render(<App backend={backend} />);
+    await userEvent.click(await screen.findByText('History'));
+    expect(await screen.findByText('Trade history')).toBeInTheDocument();
+    expect(await screen.findByTestId(`history-follower-${MOCK_LOGINS.followerA}`)).toBeInTheDocument();
+    expect(screen.getByTestId(`history-follower-${MOCK_LOGINS.followerB}`)).toBeInTheDocument();
+    expect(screen.getByTestId('stat-net-pnl').textContent).toMatch(/^[+-]?[\d,]+\.\d\d$/);
+    await userEvent.click(screen.getByRole('tab', { name: /missed copies/i }));
+    expect(await screen.findByText(/max open positions \(5\) reached/i)).toBeInTheDocument();
+
+
+    // Dry run: simulated copies, P/L not known.
+    await userEvent.click(screen.getByRole('radio', { name: 'Dry run' }));
+    await waitFor(() => expect(screen.getByTestId('stat-net-pnl')).toHaveTextContent('—'));
+  });
+
   it('shows setup steps when nothing is configured', async () => {
     render(<App backend={createMockBackend({ autoplay: false, configured: false, signedIn: false })} />);
     expect(await screen.findByText(/finish setting up/i)).toBeInTheDocument();

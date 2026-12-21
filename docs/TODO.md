@@ -37,7 +37,7 @@ Dry-run session on 2026-12-21 (US100.cash, FTMO demo): `copier run` + `copier wa
 - [x] Orphan copies (master position/order gone) are closed/cancelled at startup and after re-sync (closes always reconcile).
 - [x] `AccountsTokenInvalidated` while running: token is force-refreshed and accounts re-authorized; stops only if the refresh is refused.
 - [x] The desktop app saves its activity log to `activity.jsonl` and reloads it on startup.
-- [ ] SQLite database for trade history and latency samples (moved to step 6 together with history/stats).
+- [x] SQLite database for trade history and latency samples (`history.db`, see step 6).
 
 ## 5. Risk guards (done on `feat/risk-guards`)
 
@@ -53,7 +53,7 @@ Dry-run session on 2026-12-21 (US100.cash, FTMO demo): `copier run` + `copier wa
 - [x] Save the activity log to disk (`activity.jsonl`, done in step 4).
 - [x] Desktop notifications and sound for failed copies, warnings (guards, panic) and disconnects (toggles in Settings).
 - [x] System tray icon (show/quit), keep running in the tray when the window is closed, start with Windows. Auto-reconnect is done (step 4).
-- [ ] Trade history and stats per follower (P/L, slippage, missed copies); latency chart.
+- [x] Trade history and stats per follower (P/L, slippage, missed copies); latency chart. History page with live/dry-run, follower and period filters; records in `history.db` (`history.rs`). P/L comes from the copies' closing deals; copies that closed while the copier was off are marked without a result.
 - [x] Equity (not just balance) on account cards, updated live: an account monitor (its own read-only connection) polls unrealized P/L every second and takes balance changes from trader updates and deals.
 - [ ] Store credentials and token in the OS keychain (Windows Credential Manager) instead of JSON files.
 - [ ] Decide whether to keep all four color palettes (Slate·Indigo is the default).
