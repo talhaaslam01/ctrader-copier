@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use copier_core::api::money;
+use copier_core::api::{Unrealized, money};
 use copier_core::{AppCredentials, Client, Environment, EventReceiver, ServerEvent, session};
 use serde::Serialize;
 
@@ -29,6 +29,7 @@ pub struct AccountLive {
     pub login: i64,
     pub balance: f64,
     pub equity: f64,
+    pub open_positions: usize,
 }
 
 /// The connection must be re-established.
@@ -88,13 +89,14 @@ impl Tracker {
     }
 
     /// Figures for the accounts whose balance is known, sorted by login.
-    pub fn live(&self, unrealized: &HashMap<i64, f64>) -> Vec<AccountLive> {
+    pub fn live(&self, unrealized: &HashMap<i64, Unrealized>) -> Vec<AccountLive> {
         let mut out: Vec<AccountLive> = self
             .balances
             .iter()
             .filter_map(|(id, &balance)| {
                 let login = *self.logins.get(id)?;
-                Some(AccountLive { login, balance, equity: balance + unrealized.get(id).copied().unwrap_or(0.0) })
+                let u = unrealized.get(id).copied().unwrap_or_default();
+                Some(AccountLive { login, balance, equity: balance + u.pnl, open_positions: u.positions })
             })
             .collect();
         out.sort_by_key(|a| a.login);
@@ -170,7 +172,7 @@ async fn poll(conns: &mut [Connection], mut tracker: Tracker, sink: &Arc<dyn Sin
                     let t = c.client.trader(id).await.map_err(|e| Reconnect(e.to_string()))?;
                     tracker.set_balance(id, money(t.balance, t.money_digits));
                 }
-                unrealized.insert(id, c.client.unrealized_pnl(id).await.map_err(|e| Reconnect(e.to_string()))?);
+                unrealized.insert(id, c.client.unrealized(id).await.map_err(|e| Reconnect(e.to_string()))?);
             }
         }
         let live = tracker.live(&unrealized);
@@ -196,12 +198,12 @@ mod tests {
         t.set_balance(20, 100_000.0);
         assert!(t.stale().is_empty());
 
-        let pnl = HashMap::from([(10, -12.5)]);
+        let pnl = HashMap::from([(10, Unrealized { pnl: -12.5, positions: 2 }), (20, Unrealized { pnl: 0.0, positions: 1 })]);
         assert_eq!(
             t.live(&pnl),
             vec![
-                AccountLive { login: 5_100_001, balance: 10_000.0, equity: 9_987.5 },
-                AccountLive { login: 5_100_002, balance: 100_000.0, equity: 100_000.0 },
+                AccountLive { login: 5_100_001, balance: 10_000.0, equity: 9_987.5, open_positions: 2 },
+                AccountLive { login: 5_100_002, balance: 100_000.0, equity: 100_000.0, open_positions: 1 },
             ]
         );
     }

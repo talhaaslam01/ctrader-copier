@@ -134,6 +134,7 @@ pub struct AccountSummary {
     pub balance: Option<f64>,
     /// Balance plus open positions' unrealized P/L.
     pub equity: Option<f64>,
+    pub open_positions: Option<usize>,
     /// Deposit currency, e.g. "USD".
     pub currency: Option<String>,
     pub leverage: Option<u32>,
@@ -348,6 +349,7 @@ impl CopierService {
                     account_type: "HEDGED".into(),
                     balance: None,
                     equity: None,
+                    open_positions: None,
                     currency: None,
                     leverage: None,
                     error: None,
@@ -357,7 +359,10 @@ impl CopierService {
                         summary.currency = client.asset_name(a.ctid_trader_account_id, t.deposit_asset_id).await.ok().flatten();
                         let balance = api::money(t.balance, t.money_digits);
                         summary.balance = Some(balance);
-                        summary.equity = client.unrealized_pnl(a.ctid_trader_account_id).await.ok().map(|pnl| balance + pnl);
+                        if let Ok(u) = client.unrealized(a.ctid_trader_account_id).await {
+                            summary.equity = Some(balance + u.pnl);
+                            summary.open_positions = Some(u.positions);
+                        }
                         summary.leverage = t.leverage_in_cents.map(|l| l / 100);
                         summary.account_type = account_type(t.account_type).into();
                     }

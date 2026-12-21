@@ -78,6 +78,7 @@ export interface AccountLive {
   login: number;
   balance: number;
   equity: number;
+  openPositions: number;
 }
 
 export interface AccountSummary {
@@ -89,6 +90,7 @@ export interface AccountSummary {
   balance: number | null;
   /** Balance plus open positions' unrealized P/L. */
   equity: number | null;
+  openPositions: number | null;
   /** Deposit currency, e.g. "USD". */
   currency: string | null;
   leverage: number | null;

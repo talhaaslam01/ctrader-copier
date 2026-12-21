@@ -37,9 +37,9 @@ const FOLLOWER_A = 5100002;
 const FOLLOWER_B = 5100003;
 
 const ACCOUNTS: AccountSummary[] = [
-  { login: MASTER, ctidTraderAccountId: 41000001, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 10391.5, equity: 10391.5, currency: 'USD', leverage: 100, error: null },
-  { login: FOLLOWER_A, ctidTraderAccountId: 41000002, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 100000, equity: 98760.4, currency: 'USD', leverage: 100, error: null },
-  { login: FOLLOWER_B, ctidTraderAccountId: 41000003, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 200000, equity: 191400, currency: 'USD', leverage: 100, error: null },
+  { login: MASTER, ctidTraderAccountId: 41000001, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 10391.5, equity: 10391.5, openPositions: 0, currency: 'USD', leverage: 100, error: null },
+  { login: FOLLOWER_A, ctidTraderAccountId: 41000002, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 100000, equity: 98760.4, openPositions: 2, currency: 'USD', leverage: 100, error: null },
+  { login: FOLLOWER_B, ctidTraderAccountId: 41000003, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 200000, equity: 191400, openPositions: 3, currency: 'USD', leverage: 100, error: null },
 ];
 
 const SETTINGS: CopierSettings = {
@@ -258,7 +258,13 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
     publish(mode);
     // Open positions make the equity drift, as the account monitor would show.
     const drift = sim.master.length ? Math.round(Math.sin(stepIndex) * 4200) / 100 : 0;
-    const live = ACCOUNTS.map((a) => ({ login: a.login!, balance: a.balance!, equity: Math.round((a.equity! + drift) * 100) / 100 }));
+    const open = (login: number) => (login === MASTER ? sim.master.length : sim.followers.filter((f) => f.login === login).length);
+    const live = ACCOUNTS.map((a) => ({
+      login: a.login!,
+      balance: a.balance!,
+      equity: Math.round((a.equity! + drift) * 100) / 100,
+      openPositions: open(a.login!),
+    }));
     listeners.forEach((l) => l.accounts?.(live));
   };
 

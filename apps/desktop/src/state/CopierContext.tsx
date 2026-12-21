@@ -71,7 +71,7 @@ function reducer(state: State, action: Action): State {
       const byLogin = new Map(action.live.map((a) => [a.login, a]));
       const accounts = state.accounts.map((a) => {
         const live = a.login != null ? byLogin.get(a.login) : undefined;
-        return live ? { ...a, balance: live.balance, equity: live.equity } : a;
+        return live ? { ...a, balance: live.balance, equity: live.equity, openPositions: live.openPositions } : a;
       });
       return { ...state, accounts };
     }

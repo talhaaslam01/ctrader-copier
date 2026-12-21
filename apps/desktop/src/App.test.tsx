@@ -116,11 +116,15 @@ describe('App (mock backend)', () => {
     const backend = createMockBackend({ autoplay: false });
     render(<App backend={backend} />);
     expect(await screen.findByText(String(MOCK_LOGINS.master))).toBeInTheDocument();
-    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10391.5, equity: 10379.25 }]);
+    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10391.5, equity: 10379.25, openPositions: 1 }]);
     expect(await screen.findByText(/Equity\s+10,379\.25/)).toBeInTheDocument();
-    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10380.0, equity: 10380.0 }]);
+    // Still open at exactly 0.00 floating P/L: the equity line stays.
+    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10391.5, equity: 10391.5, openPositions: 1 }]);
+    expect(await screen.findByText(/Equity\s+10,391\.50\s+\(0\.00\)/)).toBeInTheDocument();
+    // Closed: the balance changes and the equity line goes away.
+    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10380.0, equity: 10380.0, openPositions: 0 }]);
     expect(await screen.findByText(/10,380\.00/)).toBeInTheDocument();
-    expect(screen.queryByText(/Equity\s+10,379\.25/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Equity\s+10,3/)).not.toBeInTheDocument();
   });
 
   it('shows setup steps when nothing is configured', async () => {

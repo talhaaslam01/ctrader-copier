@@ -31,6 +31,13 @@ impl AccountInfo {
 }
 
 /// Converts a monetary integer with `moneyDigits` precision to a float.
+/// Open positions' unrealized P/L on an account.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Unrealized {
+    pub pnl: f64,
+    pub positions: usize,
+}
+
 pub fn money(value: i64, money_digits: Option<u32>) -> f64 {
     value as f64 / 10f64.powi(money_digits.unwrap_or(2) as i32)
 }
@@ -123,11 +130,16 @@ impl Client {
 
     /// Sum of the open positions' net unrealized P/L (deposit currency).
     pub async fn unrealized_pnl(&self, account_id: i64) -> Result<f64> {
+        Ok(self.unrealized(account_id).await?.pnl)
+    }
+
+    /// Open positions' net unrealized P/L (deposit currency) and how many there are.
+    pub async fn unrealized(&self, account_id: i64) -> Result<Unrealized> {
         let res: proto::ProtoOaGetPositionUnrealizedPnLRes = self
             .request(proto::ProtoOaGetPositionUnrealizedPnLReq { ctid_trader_account_id: account_id, ..Default::default() })
             .await?;
         let total: i64 = res.position_unrealized_pn_l.iter().map(|p| p.net_unrealized_pn_l).sum();
-        Ok(money(total, Some(res.money_digits)))
+        Ok(Unrealized { pnl: money(total, Some(res.money_digits)), positions: res.position_unrealized_pn_l.len() })
     }
 
     /// Balance at `since_ms`, worked out from the first position closed after

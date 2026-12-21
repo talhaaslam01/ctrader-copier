@@ -48,12 +48,7 @@ export function AccountCard({ account, role, name, follower }: { account: Accoun
             <Text fw={600} fz={22} className="tabular" lh={1.3}>
               {formatMoney(account.balance, account.currency)}
             </Text>
-            {account.equity != null && account.balance != null && Math.abs(account.equity - account.balance) >= 0.005 && (
-              <Text size="sm" className="tabular" c={account.equity >= account.balance ? 'green' : 'red'}>
-                Equity {formatMoney(account.equity)} ({account.equity >= account.balance ? '+' : ''}
-                {formatMoney(account.equity - account.balance)})
-              </Text>
-            )}
+            {account.equity != null && account.balance != null && <EquityLine equity={account.equity} balance={account.balance} open={account.openPositions ?? 0} />}
           </>
         )}
         <Text size="xs" c="dimmed">
@@ -66,5 +61,18 @@ export function AccountCard({ account, role, name, follower }: { account: Accoun
         </Text>
       )}
     </Card>
+  );
+}
+
+/** Shown while positions are open (even at exactly 0.00 floating P/L) or when equity differs from the balance. */
+function EquityLine({ equity, balance, open }: { equity: number; balance: number; open: number }) {
+  const pnl = equity - balance;
+  const flat = Math.abs(pnl) < 0.005;
+  if (flat && open === 0) return null;
+  return (
+    <Text size="sm" className="tabular" c={flat ? 'dimmed' : pnl > 0 ? 'green' : 'red'} data-testid="equity-line">
+      Equity {formatMoney(equity)} ({pnl > 0 && !flat ? '+' : ''}
+      {formatMoney(flat ? 0 : pnl)})
+    </Text>
   );
 }
