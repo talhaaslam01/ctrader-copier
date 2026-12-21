@@ -586,6 +586,47 @@ async fn resync_after_reconnect_handles_offline_activity_in_dry_run() {
 }
 
 #[tokio::test]
+async fn startup_handles_trades_placed_while_the_copier_was_off() {
+    // Master: #100 already copied (#900); #300 opened 2 pips from the current price; #400 4 pips away.
+    // Pending: #7 (position 500) not copied; #8 (position 600) already copied as #556.
+    let reconcile = HashMap::from([
+        (MASTER, vec![position(100, LOT, 1.1, None, None, None), position(300, LOT, 1.30000, Some(1.298), None, None), position(400, LOT, 1.30060, None, None, None)]),
+        (FOLLOWER, vec![position(900, LOT, 1.1, None, None, Some("cpy:100"))]),
+    ]);
+    let (client, _events, mut mock) = spawn_mock(reconcile, false);
+    {
+        let mut st = mock.state.lock().unwrap();
+        st.price = Some(1.30020);
+        st.orders.insert(MASTER, vec![limit_order(7, 500, 1.29, St::OrderStatusAccepted, None), limit_order(8, 600, 1.28, St::OrderStatusAccepted, None)]);
+        st.orders.insert(FOLLOWER, vec![limit_order(556, 9001, 1.28, St::OrderStatusAccepted, Some("cpy:600"))]);
+    }
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let _engine = Engine::start(setup(Mode::DryRun, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    let evs = drain(&mut out);
+    let acts = actions(&evs);
+    assert!(acts.iter().any(|(_, d)| d.starts_with("OPEN BUY 1.00 lots EURUSD (copy of master #300)")), "near the entry: copied {acts:?}");
+    assert!(evs.iter().any(|e| matches!(e, EngineEvent::Notice { message, .. } if message.contains("master #400") && message.contains("4.0 pips"))), "{evs:?}");
+    assert!(acts.iter().any(|(_, d)| d.contains("(copy of master #500)")), "uncopied pending order is placed: {acts:?}");
+    for done in ["master #100", "master #400", "master #600"] {
+        assert!(!acts.iter().any(|(_, d)| d.contains(done)), "no action for {done}: {acts:?}");
+    }
+    assert!(!evs.iter().any(|e| matches!(e, EngineEvent::Notice { message, .. } if message.contains("master #100") || message.contains("master #600"))), "already copied: no notice {evs:?}");
+    assert!(mock.trading.try_recv().is_err(), "dry-run sends nothing");
+}
+
+#[tokio::test]
+async fn live_startup_copies_a_trade_opened_while_off_near_its_entry() {
+    let reconcile = HashMap::from([(MASTER, vec![position(300, LOT, 1.30000, None, None, None)]), (FOLLOWER, vec![])]);
+    let (client, _events, mut mock) = spawn_mock(reconcile, false);
+    mock.state.lock().unwrap().price = Some(1.30010);
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    let _engine = Engine::start(setup(Mode::Live, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    let order: proto::ProtoOaNewOrderReq = decode(&next_trading(&mut mock).await).unwrap();
+    assert_eq!((order.volume, order.label.as_deref()), (LOT, Some("cpy:300")));
+    assert!(mock.trading.try_recv().is_err(), "one copy only");
+}
+
+#[tokio::test]
 async fn live_resync_closes_orphans_and_trims_offline_reductions() {
     let reconcile = HashMap::from([
         (MASTER, vec![position(100, LOT, 1.1, None, None, None)]),

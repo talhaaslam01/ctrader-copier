@@ -29,7 +29,7 @@ Remaining work after the desktop app's first version (updated 2026-12-20). Spec:
 
 - [x] Automatic reconnect with backoff (1, 2, 5, 10, 30, then every 60 s) on connection loss, client/account disconnects; re-authorize and re-subscribe (`runner::spawn_supervised` + `SessionConnector`).
 - [x] Re-sync on every reconnect (`Engine::resync`): followers re-read, offline closes/partial closes/SL-TP changes applied (partial closes by target size, not percentage).
-- [x] Missed trades: copied only if the latest tick is within `missed_trade_max_pips` (default 3) of the master's entry; otherwise skipped with the distance.
+- [x] Missed trades (opened while the copier was off or disconnected): at start-up and on every re-sync, copied only if the latest tick is within `missed_trade_max_pips` (default 3) of the master's entry; otherwise skipped with the distance. Pending orders placed meanwhile are copied as they are.
 - [x] Orphan copies (master position/order gone) are closed/cancelled at startup and after re-sync (closes always reconcile).
 - [x] `AccountsTokenInvalidated` while running: token is force-refreshed and accounts re-authorized; stops only if the refresh is refused.
 - [x] The desktop app saves its activity log to `activity.jsonl` and reloads it on startup.

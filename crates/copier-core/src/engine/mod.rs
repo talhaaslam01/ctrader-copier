@@ -26,7 +26,7 @@ use crate::error::{Error, Result};
 use crate::messages::ServerEvent;
 use crate::proto;
 use catalog::SymbolCatalog;
-use classify::{CloseCause, MasterBook, MasterChange, MasterOrders, OrderChange, OrderEnd, ProtectionCause};
+use classify::{CloseCause, MasterBook, MasterChange, MasterOrders, MissedTrade, OrderChange, OrderEnd, ProtectionCause};
 use executor::{FollowerBook, FollowerUpdate};
 use model::{OrderSnapshot, PositionSnapshot, Protection};
 use risk::RiskStatus;
@@ -240,7 +240,6 @@ impl Engine {
         }
 
         engine.refresh_risk().await;
-        let uncopied = engine.master_positions_without_copies();
         engine.emit(EngineEvent::Started {
             mode: engine.mode,
             master_login: engine.master_login,
@@ -249,12 +248,33 @@ impl Engine {
             linked_positions: linked,
         });
         engine.close_orphans(&Default::default()).await;
-        if uncopied > 0 {
-            engine.warn(format!(
-                "{uncopied} master position(s) were already open without copies; they are tracked but not copied"
-            ));
-        }
+        engine.copy_missed_at_start().await;
         Ok(engine)
+    }
+
+    /// Master positions and pending orders that an enabled follower has no
+    /// copy of (opened or placed while the copier was off). Positions are
+    /// copied only if the price is still close to the master's entry, as after
+    /// a reconnect; pending orders are copied as they are.
+    async fn copy_missed_at_start(&mut self) {
+        let uncopied = |engine: &Self, mid: i64| {
+            engine
+                .followers
+                .iter()
+                .filter(|f| f.settings.enabled)
+                .any(|f| engine.book.linked(f.account_id, mid).is_empty() && engine.book.pending_for(f.account_id, mid).is_empty())
+        };
+        let positions: Vec<PositionSnapshot> = self.master.positions().filter(|p| uncopied(self, p.position_id)).cloned().collect();
+        let orders: Vec<OrderSnapshot> = self.orders.all().filter(|o| o.position_id.is_some_and(|mid| uncopied(self, mid))).cloned().collect();
+        let Ok(client) = self.client(self.master_id).cloned() else { return };
+        for position in positions {
+            let current_price = client.latest_price(self.master_id, position.symbol_id, position.side == Side::Buy).await.ok().flatten();
+            let missed = Some(MissedTrade { current_price });
+            self.on_master_change(MasterChange::Opened { position, fill_price: None, fill_time_ms: None, missed }).await;
+        }
+        for order in orders {
+            self.on_order_change(OrderChange::Placed(order)).await;
+        }
     }
 
     pub fn mode(&self) -> Mode {
@@ -753,10 +773,6 @@ impl Engine {
         self.followers.iter().find(|f| f.account_id == account_id).map_or(account_id, |f| f.login)
     }
 
-    fn master_positions_without_copies(&self) -> usize {
-        let copied: std::collections::HashSet<i64> = self.book.all().filter_map(|p| p.copied_from()).collect();
-        self.master.positions().filter(|p| !copied.contains(&p.position_id)).count()
-    }
 
     fn symbol_label(&self, account_id: i64, symbol_id: i64) -> String {
         self.catalog.name(account_id, symbol_id).map_or_else(|| format!("symbol #{symbol_id}"), str::to_owned)

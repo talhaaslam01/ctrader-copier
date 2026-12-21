@@ -189,8 +189,11 @@ pub fn plan(change: &MasterChange, followers: &[FollowerView<'_>]) -> Plan {
             MasterChange::Opened { position, fill_price, missed, .. } => {
                 if !f.pending.is_empty() || !f.linked.is_empty() {
                     // A filled master pending order: the follower's own pending copy
-                    // fills (or already filled) by itself, so no market copy.
-                    plan.notice(f, position.position_id, NoticeKind::Info, "master pending order filled; the follower's pending copy fills on its own");
+                    // fills (or already filled) by itself, so no market copy. A missed
+                    // trade (start-up, re-sync) with a copy is simply already copied.
+                    if missed.is_none() {
+                        plan.notice(f, position.position_id, NoticeKind::Info, "master pending order filled; the follower's pending copy fills on its own");
+                    }
                     continue;
                 }
                 if let Some(m) = missed
@@ -249,6 +252,9 @@ pub fn plan_order(change: &OrderChange, followers: &[FollowerView<'_>]) -> Plan 
         };
         match change {
             OrderChange::Placed(o) => {
+                if !f.pending.is_empty() {
+                    continue; // already copied (e.g. found at start-up)
+                }
                 if new_exposure_blocked(&mut plan, f, mid) {
                     continue;
                 }
