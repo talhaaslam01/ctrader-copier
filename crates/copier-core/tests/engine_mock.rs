@@ -328,6 +328,43 @@ async fn live_mode_sends_orders_amends_and_closes() {
 }
 
 #[tokio::test]
+async fn live_copy_of_a_market_order_carries_its_sl_tp_from_the_start() {
+    let (client, mut events, mut mock) = spawn_mock(HashMap::new(), false);
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::Live, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+
+    // Real FTMO sequence: the fill carries the SL/TP only as distances on the order…
+    let fill = proto::ProtoOaExecutionEvent {
+        ctid_trader_account_id: MASTER,
+        execution_type: Exec::OrderFilled as i32,
+        position: Some(position(100, LOT, 1.1, None, None, None)),
+        order: Some(proto::ProtoOaOrder {
+            order_type: ProtoOaOrderType::Market as i32,
+            closing_order: Some(false),
+            relative_stop_loss: Some(200),
+            relative_take_profit: Some(500),
+            ..Default::default()
+        }),
+        deal: Some(proto::ProtoOaDeal { execution_price: Some(1.1), execution_timestamp: 1_000, ..Default::default() }),
+        ..Default::default()
+    };
+    mock.push.send(envelope(&fill, None)).unwrap();
+    settle(&mut engine, &mut events).await;
+    let req: proto::ProtoOaNewOrderReq = decode(&next_trading(&mut mock).await).unwrap();
+    assert_eq!((req.relative_stop_loss, req.relative_take_profit), (Some(200), Some(500)), "the copy is protected from its fill");
+
+    // …then a server order sets them on the position: nothing to amend.
+    let protected = position(100, LOT, 1.1, Some(1.098), Some(1.105), None);
+    mock.push.send(exec_event(MASTER, Exec::OrderAccepted, protected, Some((ProtoOaOrderType::StopLossTakeProfit, true)), None)).unwrap();
+    settle(&mut engine, &mut events).await;
+    // The copy fills 1 pip worse with SL/TP at the same distances: no amend either.
+    let copy = position(555, LOT, 1.1001, Some(1.0981), Some(1.1051), Some("cpy:100"));
+    mock.push.send(exec_event(FOLLOWER, Exec::OrderFilled, copy, Some((ProtoOaOrderType::MarketRange, false)), Some((1.1001, 1_150)))).unwrap();
+    settle(&mut engine, &mut events).await;
+    assert!(mock.trading.try_recv().is_err(), "no follow-up amendment needed");
+}
+
+#[tokio::test]
 async fn live_mode_reports_rejected_orders() {
     let (client, mut events, mut mock) = spawn_mock(HashMap::new(), true);
     let (out_tx, mut out) = mpsc::unbounded_channel();

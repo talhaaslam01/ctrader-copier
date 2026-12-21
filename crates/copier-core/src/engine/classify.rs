@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 
 use super::model::{OrderSnapshot, PositionSnapshot, Protection};
+use crate::copy::{Side, from_relative_units, to_relative_units};
 use crate::proto::{self, ProtoOaExecutionType as Exec, ProtoOaOrderType, ProtoOaPositionStatus};
 
 /// What closed (part of) a master position.
@@ -107,11 +108,14 @@ impl MasterBook {
                 None => Vec::new(),
             };
         }
-        let Some(snap) = PositionSnapshot::from_proto(account_id, pos) else {
+        let Some(mut snap) = PositionSnapshot::from_proto(account_id, pos) else {
             return Vec::new(); // CREATED (pending order placeholder) or ERROR
         };
         let fill_price = ev.deal.as_ref().and_then(|d| d.execution_price);
         let is_fill = matches!(ev.execution_type(), Exec::OrderFilled | Exec::OrderPartialFill);
+        if is_fill && !self.positions.contains_key(&id) {
+            add_market_order_protection(&mut snap, ev, fill_price);
+        }
 
         let Some(prev) = self.positions.insert(id, snap.clone()) else {
             if !is_fill {
@@ -208,6 +212,27 @@ impl MasterOrders {
             }
         }
         changes
+    }
+}
+
+/// A market order's SL/TP is sent as distances; the opening fill reports the
+/// position without them and a server order sets them a moment later (seen on
+/// FTMO). Derive them from the fill price so copies carry them from the start;
+/// the server's update then matches and changes nothing.
+fn add_market_order_protection(snap: &mut PositionSnapshot, ev: &proto::ProtoOaExecutionEvent, fill_price: Option<f64>) {
+    let (Some(order), Some(fill)) = (&ev.order, fill_price) else { return };
+    if !matches!(order.order_type(), ProtoOaOrderType::Market | ProtoOaOrderType::MarketRange) || order.closing_order == Some(true) {
+        return;
+    }
+    let dir = if snap.side == Side::Buy { 1.0 } else { -1.0 };
+    // Prices on the protocol's 10^-5 grid, like the server's own.
+    let price = |distance: f64| from_relative_units(to_relative_units(fill + distance));
+    let p = &mut snap.protection;
+    if p.stop_loss.is_none() {
+        p.stop_loss = order.relative_stop_loss.map(|u| price(-dir * from_relative_units(u)));
+    }
+    if p.take_profit.is_none() {
+        p.take_profit = order.relative_take_profit.map(|u| price(dir * from_relative_units(u)));
     }
 }
 
@@ -429,6 +454,40 @@ mod tests {
                 other => panic!("{other:?}"),
             }
             assert!(book.is_empty());
+        }
+    }
+
+    #[test]
+    fn market_order_sl_tp_is_known_from_the_fill() {
+        // Real FTMO sequence: the fill reports the position without SL/TP and the
+        // order with distances (40.00); a server SL/TP order follows ~2 ms later.
+        for (side, sl, tp) in [(Side::Buy, 27932.68, 28012.68), (Side::Sell, 28012.68, 27932.68)] {
+            let mut book = MasterBook::default();
+            let pos = proto_position(100, side, 2, 27972.68);
+            let mut ev = with_deal(with_order(event(Exec::OrderFilled, pos.clone()), ProtoOaOrderType::Market, false), 27972.68, 1000);
+            let order = ev.order.as_mut().unwrap();
+            (order.relative_stop_loss, order.relative_take_profit) = (Some(4_000_000), Some(4_000_000));
+            match book.apply(MASTER, &ev).as_slice() {
+                [MasterChange::Opened { position, .. }] => {
+                    assert_eq!((position.protection.stop_loss, position.protection.take_profit), (Some(sl), Some(tp)), "{side:?}");
+                }
+                other => panic!("{other:?}"),
+            }
+            let mut protected = pos;
+            (protected.stop_loss, protected.take_profit) = (Some(sl), Some(tp));
+            let server = with_order(event(Exec::OrderAccepted, protected), ProtoOaOrderType::StopLossTakeProfit, true);
+            assert!(book.apply(MASTER, &server).is_empty(), "the server's SL/TP update matches");
+        }
+    }
+
+    #[test]
+    fn pending_order_fill_is_not_given_market_order_protection() {
+        let mut book = MasterBook::default();
+        let mut ev = with_deal(with_order(event(Exec::OrderFilled, proto_position(100, Side::Buy, 2, 1.1)), ProtoOaOrderType::Limit, false), 1.1, 1000);
+        ev.order.as_mut().unwrap().relative_stop_loss = Some(200);
+        match book.apply(MASTER, &ev).as_slice() {
+            [MasterChange::Opened { position, .. }] => assert_eq!(position.protection.stop_loss, None),
+            other => panic!("{other:?}"),
         }
     }
 
