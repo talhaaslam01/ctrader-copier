@@ -4,15 +4,17 @@ Copies trades from one FTMO cTrader account (master) to others (followers) throu
 
 ## Status
 
+Version 0.1.0. Every part is tested against a fake Open API server, and the copier was checked in **dry run** against real FTMO events (US100.cash, 2026-12-21). Live copying has not been exercised on real accounts yet. See [docs/TODO.md](docs/TODO.md).
+
 | Milestone | State |
 |---|---|
-| 1. Connectivity: OAuth, accounts, live event stream | Built. Sign-in and accounts confirmed on real accounts; trade events still to be recorded once markets open |
-| 2. Market copy engine (open, close, partial close, SL/TP, TP levels, break-even) | Built and tested against a fake server. **Runs in dry-run by default** |
-| 3. Pending orders (limit, stop, stop-limit) | Built and tested against a fake server (`feat/pending-orders`) |
-| 4. Reconnect, re-sync, missed trades, saved activity log | Built and tested against a fake server (`feat/reconnect`) |
-| 5. Risk guards (FTMO loss limits, position cap, panic button, risk meters) | Built and tested against a fake server (`feat/risk-guards`) |
-| 6. Desktop app (Tauri + React + Mantine) | First version: dashboard, copy settings, positions, activity, settings, dark/light theme. Tray/autostart, history and risk meters still to come |
-| 7. Windows installer | Not started |
+| 1. Connectivity: OAuth, accounts, live event stream | Done; checked on real accounts |
+| 2. Market copy engine (open, close, partial close, SL/TP, TP levels, break-even, trailing) | Done; checked in dry run on real events. **Runs in dry run by default** |
+| 3. Pending orders (limit, stop, stop-limit) | Done; checked in dry run on real events |
+| 4. Reconnect, re-sync, missed trades, saved activity log | Done; missed trades checked on a real account |
+| 5. Risk guards (FTMO loss limits, position cap, panic button, risk meters) | Done; loss-limit figures checked on real accounts |
+| 6. Desktop app (Tauri + React + Mantine) | Done: dashboard with live balances, copy settings, positions, activity, alerts, tray, update check. Trade history/stats still to come |
+| 7. Windows and Linux/WSL builds | Portable zip and tar.gz, published on every new version |
 
 ## Layout
 

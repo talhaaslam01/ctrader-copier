@@ -17,7 +17,7 @@ Dry-run session on 2026-12-21 (US100.cash, FTMO demo): `copier run` + `copier wa
 - [ ] Needs live copying (user's decision): follower positions and pending copies echo the `cpy:` label; `slippageInPoints` units (assumed 1 point = 10^-digits).
 - [x] The master's market-order SL/TP (distances on the order) is known from the fill, so the copy's market order carries it: protected from its fill, and the server's SL/TP update right after changes nothing.
 - [x] Dry run: a master TP-level fill also fills the simulated copy's own matching level, so the final close shows only what is left.
-- [ ] Merge into `main` once the user has validated (releases v0.1.0).
+- [x] Merged into `main` after the user's validation (v0.1.0).
 
 ## 3. Pending orders (done on `feat/pending-orders`, pending real-market validation)
 
