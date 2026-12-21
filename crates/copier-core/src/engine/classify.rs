@@ -98,9 +98,10 @@ impl MasterBook {
         let id = pos.position_id;
         let status = pos.position_status();
 
-        if status == ProtoOaPositionStatus::PositionStatusClosed
-            || (status == ProtoOaPositionStatus::PositionStatusOpen && pos.trade_data.volume <= 0)
-        {
+        // A closing fill reports volume 0. For a position that had SL/TP the
+        // status is still CREATED; CLOSED only follows with the cancellation
+        // of its SL/TP order (seen on FTMO), which must not decide the cause.
+        if status == ProtoOaPositionStatus::PositionStatusClosed || pos.trade_data.volume <= 0 {
             return match self.positions.remove(&id) {
                 Some(last) => vec![MasterChange::Closed { position: last, cause: close_cause(ev) }],
                 None => Vec::new(),
@@ -429,6 +430,29 @@ mod tests {
             }
             assert!(book.is_empty());
         }
+    }
+
+    #[test]
+    fn manual_close_of_position_with_sl_tp_is_manual() {
+        // Real FTMO sequence: the closing market fill reports volume 0 with
+        // status CREATED, then the SL/TP order is cancelled with status CLOSED.
+        let (mut book, mut pos) = opened_book();
+        pos.trade_data.volume = 0;
+        pos.position_status = ProtoOaPositionStatus::PositionStatusCreated as i32;
+        let fill = with_order(event(Exec::OrderFilled, pos.clone()), ProtoOaOrderType::Market, true);
+        assert!(matches!(book.apply(MASTER, &fill).as_slice(), [MasterChange::Closed { cause: CloseCause::Manual, .. }]));
+
+        pos.position_status = ProtoOaPositionStatus::PositionStatusClosed as i32;
+        let cancelled = with_order(event(Exec::OrderCancelled, pos), ProtoOaOrderType::StopLossTakeProfit, true);
+        assert!(book.apply(MASTER, &cancelled).is_empty(), "the SL/TP order's cancellation is not a second close");
+    }
+
+    #[test]
+    fn pending_order_placeholder_is_not_a_close() {
+        let mut book = MasterBook::default();
+        let mut pos = proto_position(7, Side::Buy, 0, 1.1);
+        pos.position_status = ProtoOaPositionStatus::PositionStatusCreated as i32;
+        assert!(book.apply(MASTER, &event(Exec::OrderAccepted, pos)).is_empty());
     }
 
     #[test]

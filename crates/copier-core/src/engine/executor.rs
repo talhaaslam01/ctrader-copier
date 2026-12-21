@@ -151,10 +151,9 @@ impl FollowerBook {
     /// Applies an execution event from a follower account.
     pub fn apply(&mut self, account_id: i64, ev: &proto::ProtoOaExecutionEvent) -> FollowerUpdate {
         let Some(pos) = &ev.position else { return FollowerUpdate::None };
-        let status = pos.position_status();
-        if status == ProtoOaPositionStatus::PositionStatusClosed
-            || (status == ProtoOaPositionStatus::PositionStatusOpen && pos.trade_data.volume <= 0)
-        {
+        // Volume 0 means closed, whatever the status (CREATED when the
+        // position had SL/TP; see MasterBook::apply).
+        if pos.position_status() == ProtoOaPositionStatus::PositionStatusClosed || pos.trade_data.volume <= 0 {
             return self.remove(account_id, pos.position_id).map_or(FollowerUpdate::None, FollowerUpdate::Closed);
         }
         let Some(mut snap) = PositionSnapshot::from_proto(account_id, pos) else { return FollowerUpdate::None };
@@ -685,9 +684,20 @@ mod tests {
         ev.order = Some(proto::ProtoOaOrder { closing_order: Some(true), ..Default::default() });
         assert!(matches!(book.apply(2, &ev), FollowerUpdate::Changed(p) if p.volume == 50_000));
 
-        let mut closed = amended;
+        let mut closed = amended.clone();
         closed.position_status = ProtoOaPositionStatus::PositionStatusClosed as i32;
-        assert!(matches!(book.apply(2, &fill(closed)), FollowerUpdate::Closed(_)));
+        assert!(matches!(book.apply(2, &fill(closed.clone())), FollowerUpdate::Closed(_)));
         assert!(book.linked(2, 100).is_empty());
+
+        // Closing a copy that has SL/TP: volume 0 with status CREATED closes it;
+        // the CLOSED event that follows is a no-op.
+        let mut ev = fill(amended.clone());
+        ev.execution_type = Exec::OrderReplaced as i32;
+        book.apply(2, &ev);
+        let mut closing = amended;
+        closing.trade_data.volume = 0;
+        closing.position_status = ProtoOaPositionStatus::PositionStatusCreated as i32;
+        assert!(matches!(book.apply(2, &fill(closing)), FollowerUpdate::Closed(_)));
+        assert_eq!(book.apply(2, &fill(closed)), FollowerUpdate::None);
     }
 }
