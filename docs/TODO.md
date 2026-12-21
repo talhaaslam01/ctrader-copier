@@ -13,7 +13,7 @@ Dry-run session on 2026-12-21 (US100.cash, FTMO demo): `copier run` + `copier wa
 - [x] A market order's SL/TP arrives ~2 ms after the fill (separate server `STOP_LOSS_TAKE_PROFIT` order); live copies get it through the post-fill amend.
 - [x] Loss guards: day starts at Prague midnight; start-of-day balance from today's deals matched the deals exactly (−0.30 on the master); follower floors 95,000 / 90,000 on a 100,000 account.
 - Fixed during the session: a manual close of a position with SL/TP reports volume 0 with status `CREATED` (cause was reported as SL/TP, one event late); trades opened while the copier was off were not checked at start-up.
-- [ ] Not exercised yet: cTrader's automatic break-even and trailing stop (`break_even_protection` / `trailing_stop_loss` stayed empty).
+- [x] Break-even and trailing: setting them on the master is copied; the master's `TRAILING_SL_CHANGED` moves are not mirrored (the copy trails on its own). When break-even triggers, the server sends `ORDER_REPLACED` (SL at entry, break-even and trailing removed) *before* `BREAK_EVEN_TRIGGERED`, so it is classified as a manual SL change and the copy's SL is moved to its own entry: same result, but the planner's "follower's own break-even handles it" branch is never reached. Simplify it.
 - [ ] Needs live copying (user's decision): follower positions and pending copies echo the `cpy:` label; `slippageInPoints` units (assumed 1 point = 10^-digits).
 - [ ] Improvement: send the master's relative SL/TP with the copy's market order, so the copy is protected from its fill instead of after the post-fill amend.
 - [ ] Dry run only: the simulation doesn't model the follower's own TP levels, so after a master TP-level fill it still shows the full copy volume.
