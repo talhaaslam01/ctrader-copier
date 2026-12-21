@@ -1,6 +1,6 @@
 //! Pure decision logic: master change + follower state → follower actions.
 
-use super::classify::{CloseCause, MasterChange, MissedTrade, OrderChange, ProtectionCause};
+use super::classify::{CloseCause, MasterChange, MissedTrade, OrderChange};
 use super::model::{BreakEven, OrderSnapshot, PendingKind, PositionSnapshot, Protection, copy_label};
 use super::settings::FollowerSettings;
 use crate::copy::protection::{self, Levels, RelativeLevels, TpLevel};
@@ -231,8 +231,9 @@ pub fn plan(change: &MasterChange, followers: &[FollowerView<'_>]) -> Plan {
                     }));
                 }
             }
-            MasterChange::ProtectionChanged { position, cause, .. } => {
-                plan_protection(&mut plan, f, position, *cause);
+            // Manual changes and a fired break-even alike: the copy follows.
+            MasterChange::ProtectionChanged { position, .. } => {
+                plan_protection(&mut plan, f, position);
             }
         }
     }
@@ -527,17 +528,13 @@ fn plan_reduce(plan: &mut Plan, f: &FollowerView<'_>, mid: i64, closed: i64, bef
     }
 }
 
-fn plan_protection(plan: &mut Plan, f: &FollowerView<'_>, master: &PositionSnapshot, cause: ProtectionCause) {
+fn plan_protection(plan: &mut Plan, f: &FollowerView<'_>, master: &PositionSnapshot) {
     let mid = master.position_id;
     for l in &f.linked {
         let Some(spec) = f.spec else {
             plan.notice(f, mid, NoticeKind::Skipped, "symbol spec unavailable; SL/TP change not mirrored");
             continue;
         };
-        if cause == ProtectionCause::BreakEven && l.protection.break_even.is_some() {
-            plan.notice(f, mid, NoticeKind::Info, "master hit break-even; the follower's own break-even handles it");
-            continue;
-        }
         if let Some(action) = amend_if_needed(master, l, f.settings, spec) {
             plan.actions.push(action);
         }
@@ -587,6 +584,7 @@ pub fn amend_if_needed(master: &PositionSnapshot, follower: &PositionSnapshot, s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::classify::ProtectionCause;
     use crate::copy::test_support::eurusd;
 
     const LOT: i64 = 10_000_000;
@@ -843,17 +841,24 @@ mod tests {
     }
 
     #[test]
-    fn break_even_trigger_left_to_follower_and_trailing_stop_not_overridden() {
+    fn break_even_trigger_is_mirrored_and_trailing_stop_not_overridden() {
+        // The master's break-even fired (SL to entry, break-even consumed): the copy
+        // gets its SL at its own entry at the same moment, instead of waiting for
+        // its own trigger.
         let spec = eurusd();
         let s = FollowerSettings::new(7);
         let mut m = master();
-        m.protection.break_even = Some(BreakEven { trigger_pips: 10, extra_pips: 0 });
         m.protection.stop_loss = Some(1.1);
-        let f = follower_pos(LOT, 1.1, Protection { break_even: Some(BreakEven { trigger_pips: 10, extra_pips: 0 }), ..Default::default() });
+        let f = follower_pos(LOT, 1.1002, Protection { break_even: Some(BreakEven { trigger_pips: 10, extra_pips: 0 }), ..Default::default() });
         let change = MasterChange::ProtectionChanged { position: m, previous: master().protection, cause: ProtectionCause::BreakEven };
         let p = plan(&change, &[view(&s, &spec, vec![&f])]);
-        assert!(p.actions.is_empty());
-        assert_eq!(p.notices[0].kind, NoticeKind::Info);
+        match p.actions.as_slice() {
+            [Action::Amend(a)] => {
+                assert!((a.protection.stop_loss.unwrap() - 1.1002).abs() < 1e-9, "{:?}", a.protection.stop_loss);
+                assert_eq!(a.protection.break_even, None);
+            }
+            other => panic!("{other:?}"),
+        }
 
         // Trailing on both: TP change is mirrored, follower's trailed SL kept.
         let mut m = master();

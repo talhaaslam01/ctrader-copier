@@ -583,6 +583,30 @@ impl Engine {
             }
         }
 
+        // Dry-run: a master TP level filled; the simulated copies' own matching levels fill too.
+        if self.mode == Mode::DryRun
+            && let MasterChange::Reduced { cause: CloseCause::Protection, .. } = change
+        {
+            let tolerances: Vec<(i64, f64)> =
+                self.follower_views(pos.symbol_id, pos.position_id).iter().filter_map(|v| v.spec.map(|s| (v.account_id, s.point_size() / 2.0))).collect();
+            for (account, tolerance) in tolerances {
+                for (copy, level) in self.book.fill_simulated_tp_levels(account, pos.position_id, &pos.protection.tp_levels, tolerance) {
+                    let lots = self.lots(account, copy.symbol_id, level.volume);
+                    let left = if copy.volume > 0 { format!("{} left", self.lots(account, copy.symbol_id, copy.volume)) } else { "now closed".into() };
+                    self.emit(EngineEvent::Action {
+                        mode: Mode::DryRun,
+                        login: self.login(account),
+                        description: format!(
+                            "FILL {lots} of position {} at its own TP level {} ({left}; copy of master #{})",
+                            position_label(copy.position_id),
+                            level.price,
+                            pos.position_id
+                        ),
+                    });
+                }
+            }
+        }
+
         if let MasterChange::Closed { .. } = change {
             self.master_fill_ms.remove(&pos.position_id);
         }

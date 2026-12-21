@@ -124,6 +124,31 @@ impl FollowerBook {
         }
     }
 
+    /// Dry-run: a master TP level filled, so the simulated copies' own levels
+    /// that the master no longer has (within `tolerance` of a price) fill too.
+    /// Returns each copy after its level filled, with that level.
+    pub fn fill_simulated_tp_levels(
+        &mut self,
+        account_id: i64,
+        master_position_id: i64,
+        master_levels: &[protection::TpLevel],
+        tolerance: f64,
+    ) -> Vec<(PositionSnapshot, protection::TpLevel)> {
+        let mut filled = Vec::new();
+        let Some(positions) = self.positions.get_mut(&account_id) else { return filled };
+        for p in positions.values_mut().filter(|p| p.position_id < 0 && p.copied_from() == Some(master_position_id)) {
+            let still_open = |l: &protection::TpLevel| master_levels.iter().any(|m| (m.price - l.price).abs() <= tolerance);
+            let (kept, hit): (Vec<_>, Vec<_>) = std::mem::take(&mut p.protection.tp_levels).into_iter().partition(still_open);
+            p.protection.tp_levels = kept;
+            for level in hit {
+                p.volume -= level.volume.min(p.volume);
+                filled.push((p.clone(), level));
+            }
+        }
+        positions.retain(|_, p| p.volume > 0);
+        filled
+    }
+
     /// Dry-run: the master's pending order filled, so simulated follower
     /// copies fill too. Returns the resulting simulated positions.
     pub fn fill_simulated_pending(&mut self, account_id: i64, master_position_id: i64) -> Vec<PositionSnapshot> {

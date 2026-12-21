@@ -140,7 +140,13 @@ impl MasterBook {
         if snap.protection == prev.protection {
             return Vec::new();
         }
-        if ev.execution_type() == Exec::BreakEvenTriggered {
+        // On FTMO the server's SL move (break-even consumed, often trailing off)
+        // arrives as ORDER_REPLACED just *before* BREAK_EVEN_TRIGGERED.
+        let break_even_fired = ev.is_server_event == Some(true)
+            && prev.protection.break_even.is_some()
+            && snap.protection.break_even.is_none()
+            && snap.protection.stop_loss != prev.protection.stop_loss;
+        if ev.execution_type() == Exec::BreakEvenTriggered || break_even_fired {
             return vec![MasterChange::ProtectionChanged { previous: prev.protection, cause: ProtectionCause::BreakEven, position: snap }];
         }
         if is_trailing_move(&prev.protection, &snap.protection) {
@@ -561,6 +567,26 @@ mod tests {
             book.apply(MASTER, &event(Exec::BreakEvenTriggered, pos)).as_slice(),
             [MasterChange::ProtectionChanged { cause: ProtectionCause::BreakEven, .. }]
         ));
+    }
+
+    #[test]
+    fn break_even_firing_is_recognised_from_the_server_sl_move() {
+        // Real FTMO sequence: ORDER_REPLACED [server] moves the SL to the entry and
+        // drops break-even (and trailing), then BREAK_EVEN_TRIGGERED repeats the position.
+        let (mut book, mut pos) = opened_book();
+        pos.break_even_protection = Some(proto::ProtoOAv1BreakEvenProtection { trigger_price_pips: 5, additional_distance_pips: 0 });
+        pos.trailing_stop_loss = Some(true);
+        assert!(matches!(book.apply(MASTER, &event(Exec::OrderReplaced, pos.clone())).as_slice(), [MasterChange::ProtectionChanged { cause: ProtectionCause::Manual, .. }]));
+
+        let mut fired = pos;
+        (fired.stop_loss, fired.break_even_protection, fired.trailing_stop_loss) = (Some(1.1), None, Some(false));
+        let mut ev = event(Exec::OrderReplaced, fired.clone());
+        ev.is_server_event = Some(true);
+        assert!(matches!(
+            book.apply(MASTER, &ev).as_slice(),
+            [MasterChange::ProtectionChanged { cause: ProtectionCause::BreakEven, position, .. }] if position.protection.stop_loss == Some(1.1)
+        ));
+        assert!(book.apply(MASTER, &event(Exec::BreakEvenTriggered, fired)).is_empty(), "nothing left to change");
     }
 
     #[test]

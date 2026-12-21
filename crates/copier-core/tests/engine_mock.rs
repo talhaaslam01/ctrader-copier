@@ -328,6 +328,34 @@ async fn live_mode_sends_orders_amends_and_closes() {
 }
 
 #[tokio::test]
+async fn dry_run_copy_takes_its_own_tp_level_when_the_masters_fills() {
+    let (client, mut events, mut mock) = spawn_mock(HashMap::new(), false);
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let mut engine = Engine::start(setup(Mode::DryRun, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    drain(&mut out);
+
+    // Master BUY 1.00 with a TP level for half at 1.102 and the final TP at 1.105.
+    let mut open = position(100, LOT, 1.1, Some(1.098), Some(1.105), None);
+    open.advanced_take_profit = vec![proto::ProtoOAv1AdvancedTakeProfit { take_profit: Some(1.102), volume: LOT / 2, relative_take_profit: None }];
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, open.clone(), Some((ProtoOaOrderType::Market, false)), Some((1.1, 1_000)))).unwrap();
+    // The level fills: SL/TP-type closing order, half left, no levels left.
+    let mut half = open.clone();
+    half.trade_data.volume = LOT / 2;
+    half.advanced_take_profit.clear();
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, half, Some((ProtoOaOrderType::StopLossTakeProfit, true)), None)).unwrap();
+    // The final TP closes the rest.
+    mock.push.send(exec_event(MASTER, Exec::OrderFilled, closed(open), Some((ProtoOaOrderType::StopLossTakeProfit, true)), None)).unwrap();
+    settle(&mut engine, &mut events).await;
+
+    let acts = actions(&drain(&mut out));
+    assert!(acts[0].1.starts_with("OPEN BUY 1.00 lots EURUSD (copy of master #100)") && acts[0].1.contains("1 TP level(s)"), "{acts:?}");
+    assert!(acts[1].1.starts_with("FILL 0.50 lots of position sim#1 at its own TP level 1.102 (0.50 lots left"), "{acts:?}");
+    assert!(acts[2].1.starts_with("CLOSE 0.50 lots of position sim#1"), "only what is left: {acts:?}");
+    assert_eq!(acts.len(), 3, "{acts:?}");
+    assert!(mock.trading.try_recv().is_err(), "dry-run sends nothing");
+}
+
+#[tokio::test]
 async fn live_copy_of_a_market_order_carries_its_sl_tp_from_the_start() {
     let (client, mut events, mut mock) = spawn_mock(HashMap::new(), false);
     let (out_tx, _out) = mpsc::unbounded_channel();

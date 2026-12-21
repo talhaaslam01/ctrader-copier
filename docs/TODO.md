@@ -13,10 +13,10 @@ Dry-run session on 2026-12-21 (US100.cash, FTMO demo): `copier run` + `copier wa
 - [x] A market order's SL/TP arrives ~2 ms after the fill (separate server `STOP_LOSS_TAKE_PROFIT` order); live copies get it through the post-fill amend.
 - [x] Loss guards: day starts at Prague midnight; start-of-day balance from today's deals matched the deals exactly (−0.30 on the master); follower floors 95,000 / 90,000 on a 100,000 account.
 - Fixed during the session: a manual close of a position with SL/TP reports volume 0 with status `CREATED` (cause was reported as SL/TP, one event late); trades opened while the copier was off were not checked at start-up.
-- [x] Break-even and trailing: setting them on the master is copied; the master's `TRAILING_SL_CHANGED` moves are not mirrored (the copy trails on its own). When break-even triggers, the server sends `ORDER_REPLACED` (SL at entry, break-even and trailing removed) *before* `BREAK_EVEN_TRIGGERED`, so it is classified as a manual SL change and the copy's SL is moved to its own entry: same result, but the planner's "follower's own break-even handles it" branch is never reached. Simplify it.
+- [x] Break-even and trailing: setting them on the master is copied; the master's `TRAILING_SL_CHANGED` moves are not mirrored (the copy trails on its own). When break-even triggers, the server sends `ORDER_REPLACED` (SL at entry, break-even and trailing removed) *before* `BREAK_EVEN_TRIGGERED`, now recognised as the break-even firing; the copy's SL is moved to its own entry at the same moment (no longer left to the copy's own trigger).
 - [ ] Needs live copying (user's decision): follower positions and pending copies echo the `cpy:` label; `slippageInPoints` units (assumed 1 point = 10^-digits).
 - [x] The master's market-order SL/TP (distances on the order) is known from the fill, so the copy's market order carries it: protected from its fill, and the server's SL/TP update right after changes nothing.
-- [ ] Dry run only: the simulation doesn't model the follower's own TP levels, so after a master TP-level fill it still shows the full copy volume.
+- [x] Dry run: a master TP-level fill also fills the simulated copy's own matching level, so the final close shows only what is left.
 - [ ] Merge into `main` once the user has validated (releases v0.1.0).
 
 ## 3. Pending orders (done on `feat/pending-orders`, pending real-market validation)

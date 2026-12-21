@@ -152,16 +152,25 @@ const SCRIPT: Step[] = [
     }
     return events;
   },
-  (_mode, sim) => {
+  (mode, sim) => {
     const m = sim.master.find((p) => p.positionId === 1001);
     if (!m) return [];
     m.lots = 0.5;
     m.tpLevels = [];
     const events: EngineEvent[] = [{ type: 'masterChange', description: 'master closed 0.50 of 1.00 lots of #1001 EURUSD (SL/TP)' }];
     for (const f of sim.followers.filter((f) => f.copiedFrom === 1001)) {
-      f.lots = f.lots / 2;
+      const filled = f.lots / 2;
+      f.lots -= filled;
       f.tpLevels = [];
       events.push({ type: 'notice', login: f.login, kind: 'info', message: "master #1001: master TP level hit; the follower's own TP level handles it" });
+      if (mode === 'dryRun') {
+        events.push({
+          type: 'action',
+          mode,
+          login: f.login,
+          description: `FILL ${filled.toFixed(2)} lots of position ${label(f.positionId)} at its own TP level 1.0873 (${f.lots.toFixed(2)} lots left; copy of master #1001)`,
+        });
+      }
     }
     return events;
   },
@@ -177,7 +186,12 @@ const SCRIPT: Step[] = [
 ];
 
 /** The mock backend plus what it recorded (for tests). */
-export type MockBackend = Backend & { readonly sentNotifications: { title: string; body: string }[]; readonly openedUrls: string[] };
+export type MockBackend = Backend & {
+  readonly sentNotifications: { title: string; body: string }[];
+  readonly openedUrls: string[];
+  /** Test hook: emits an engine event as if the copier produced it. */
+  emitActivity(event: EngineEvent): void;
+};
 
 export function createMockBackend(opts: MockOptions = {}): MockBackend {
   const { autoplay = true, stepMs = 2500, seedActivity = false } = opts;
@@ -253,6 +267,7 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
     isDemo: true,
     sentNotifications,
     openedUrls,
+    emitActivity: (event: EngineEvent) => push(event),
     async appVersion() {
       return '0.1.0';
     },
