@@ -114,6 +114,7 @@ export interface StatusLook {
 export function statusLook(status: CopierStatus): StatusLook {
   if (status.state === 'stopped') return { label: 'Stopped', color: 'gray', description: 'Not copying.' };
   if (status.state === 'starting') return { label: 'Starting…', color: 'brand', description: 'Connecting to cTrader…' };
+  if (status.state === 'stopping') return { label: 'Stopping…', color: 'gray', description: 'Finishing the current step, then disconnecting.' };
   return status.mode === 'live'
     ? { label: 'Live', color: 'green', description: 'Copying trades to the follower accounts.' }
     : { label: 'Dry run', color: 'amber', description: 'Watching the master and simulating. Nothing is sent to followers.' };

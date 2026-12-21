@@ -393,14 +393,20 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
       publish(status.mode ?? 'dryRun');
     },
     async stop() {
-      if (timer) clearInterval(timer);
-      timer = null;
-      paused = false;
-      sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: 1 };
-      snapshot = EMPTY_SNAPSHOT;
-      listeners.forEach((l) => l.snapshot?.(snapshot));
-      setStatus(STOPPED);
-      return status;
+      if (status.state === 'stopped' || status.state === 'stopping') return status;
+      // Like the app: "stopping" at once, "stopped" once the current step is done.
+      setStatus({ ...status, state: 'stopping' });
+      const stopping = status;
+      setTimeout(() => {
+        if (timer) clearInterval(timer);
+        timer = null;
+        paused = false;
+        sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: 1 };
+        snapshot = EMPTY_SNAPSHOT;
+        listeners.forEach((l) => l.snapshot?.(snapshot));
+        setStatus(STOPPED);
+      }, 300);
+      return stopping;
     },
     async status() {
       return status;

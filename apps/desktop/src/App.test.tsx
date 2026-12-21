@@ -20,6 +20,9 @@ describe('App (mock backend)', () => {
     expect((await backend.status()).mode).toBe('dryRun');
 
     await userEvent.click(screen.getByRole('button', { name: /^stop$/i }));
+    // Feedback at once: stopping, and Stop can't be pressed twice.
+    expect(screen.getByTestId('copier-state')).toHaveTextContent('Stopping…');
+    expect(screen.getByTestId('stop-button')).toBeDisabled();
     await waitFor(() => expect(screen.getByTestId('copier-state')).toHaveTextContent('Stopped'));
   });
 

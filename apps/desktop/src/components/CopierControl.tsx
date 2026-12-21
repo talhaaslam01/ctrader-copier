@@ -29,12 +29,12 @@ export function CopierControl() {
   const running = status.state === 'running';
   const title = running ? (status.mode === 'live' ? 'Live copying' : 'Dry run') : look.label;
 
-  const run = async (fn: () => Promise<void>) => {
+  const run = async (fn: () => Promise<void>, failure = 'Could not start the copier') => {
     setBusy(true);
     try {
       await fn();
     } catch (e) {
-      notifications.show({ color: 'red', title: 'Could not start the copier', message: errorMessage(e) });
+      notifications.show({ color: 'red', title: failure, message: errorMessage(e) });
     } finally {
       setBusy(false);
     }
@@ -88,7 +88,14 @@ export function CopierControl() {
                   Panic
                 </Button>
               )}
-              <Button variant="default" leftSection={<IconPlayerStop size={16} />} onClick={() => run(stop)} loading={busy || status.state === 'starting'}>
+              {/* Stop also cancels a start; while stopping it shows progress and can't be pressed again. */}
+              <Button
+                variant="default"
+                leftSection={<IconPlayerStop size={16} />}
+                onClick={() => run(stop, 'Could not stop the copier')}
+                loading={busy || status.state === 'stopping'}
+                data-testid="stop-button"
+              >
                 Stop
               </Button>
             </>

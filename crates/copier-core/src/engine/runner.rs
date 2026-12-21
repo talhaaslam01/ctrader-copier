@@ -136,12 +136,19 @@ pub fn spawn_supervised(
                         continue;
                     }
                     _ = risk_tick.tick() => {
-                        engine.refresh_risk().await;
+                        // Read-only, and slow with many followers or rate limits:
+                        // a stop doesn't wait for it.
+                        tokio::select! {
+                            _ = token.cancelled() => return Ok(()),
+                            _ = engine.refresh_risk() => {}
+                        }
                         publish(&engine);
                         continue;
                     }
                     ev = events.recv() => ev,
                 };
+                // Handling an event (and the panic button above) runs to the end,
+                // so a stop never leaves a plan half-sent to the followers.
                 let Some(event) = event else { break Error::ConnectionClosed };
                 if let Err(e) = engine.handle(event).await {
                     break e;
@@ -164,7 +171,12 @@ pub fn spawn_supervised(
                     _ = token.cancelled() => return Ok(()),
                     _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
                 }
-                match connector.connect(refresh).await {
+                // Connecting only reads (accounts, authorization), so a stop cancels it.
+                let connected = tokio::select! {
+                    _ = token.cancelled() => return Ok(()),
+                    c = connector.connect(refresh) => c,
+                };
+                match connected {
                     Ok((clients, new_events)) => match engine.reconnect(clients).await {
                         Ok(()) => {
                             events = new_events;

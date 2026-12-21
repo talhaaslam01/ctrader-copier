@@ -57,6 +57,8 @@ pub enum RunState {
     Stopped,
     Starting,
     Running,
+    /// Stop was pressed; the copier finishes the event it is handling.
+    Stopping,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -148,6 +150,8 @@ struct State {
     next_id: u64,
     snapshot: EngineSnapshot,
     stop: Option<oneshot::Sender<()>>,
+    /// Stop was pressed while starting: stop as soon as the engine runs.
+    stop_requested: bool,
     commands: Option<runner::CommandSender>,
     sign_in: Option<mpsc::Sender<String>>,
 }
@@ -194,6 +198,7 @@ impl CopierService {
             next_id,
             snapshot: EngineSnapshot::default(),
             stop: None,
+            stop_requested: false,
             commands: None,
             sign_in: None,
         };
@@ -482,19 +487,18 @@ impl CopierService {
         let mode = requested_mode(&settings, live, confirm_login)?;
         {
             let mut st = self.state.lock().unwrap();
-            if st.status.state != RunState::Stopped {
-                return Err("the copier is already running".into());
+            match st.status.state {
+                RunState::Stopped => {}
+                RunState::Stopping => return Err("the copier is still stopping".into()),
+                RunState::Starting | RunState::Running => return Err("the copier is already running".into()),
             }
             st.status = CopierStatus { state: RunState::Starting, mode: Some(mode), error: None, started_at_ms: None };
+            st.stop_requested = false;
         }
         self.sink.status(&self.status());
 
         match self.launch(settings, mode).await {
-            Ok(()) => {
-                let status = CopierStatus { state: RunState::Running, mode: Some(mode), error: None, started_at_ms: Some(now_ms()) };
-                self.set_status(status.clone());
-                Ok(status)
-            }
+            Ok(()) => Ok(self.mark_running(mode)),
             Err(e) => {
                 self.set_status(CopierStatus::stopped(Some(e.clone())));
                 Err(e)
@@ -567,11 +571,7 @@ impl CopierService {
 
         let handle = runner::spawn_supervised(engine, events, connector, Some(snap_tx));
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
-        {
-            let mut st = self.state.lock().unwrap();
-            st.stop = Some(stop_tx);
-            st.commands = Some(handle.commands());
-        }
+        self.arm_stop(stop_tx, handle.commands());
         let svc = self.clone();
         tokio::spawn(async move {
             let result = handle
@@ -605,12 +605,49 @@ impl CopierService {
     }
 
     /// Asks the copier to stop; the status becomes `stopped` once it has.
+    /// Stops the copier. Reports "stopping" at once; the run ends (and the
+    /// status becomes "stopped") as soon as the current event is handled.
+    /// Also works while the copier is still starting.
     pub fn stop(&self) -> CopierStatus {
-        let stop = self.state.lock().unwrap().stop.take();
-        if let Some(tx) = stop {
-            let _ = tx.send(());
+        let status = {
+            let mut st = self.state.lock().unwrap();
+            if matches!(st.status.state, RunState::Starting | RunState::Running) {
+                st.stop_requested = true;
+                if let Some(tx) = st.stop.take() {
+                    let _ = tx.send(());
+                }
+                st.status.state = RunState::Stopping;
+            }
+            st.status.clone()
+        };
+        self.sink.status(&status);
+        status
+    }
+
+    /// Makes a started engine stoppable; stops it at once if Stop was
+    /// pressed while it was starting.
+    fn arm_stop(&self, stop: oneshot::Sender<()>, commands: runner::CommandSender) {
+        let mut st = self.state.lock().unwrap();
+        if st.stop_requested {
+            let _ = stop.send(());
+        } else {
+            st.stop = Some(stop);
+            st.commands = Some(commands);
         }
-        self.status()
+    }
+
+    /// After a successful launch: running, unless Stop was pressed meanwhile
+    /// or the run already ended.
+    fn mark_running(&self, mode: Mode) -> CopierStatus {
+        let status = {
+            let mut st = self.state.lock().unwrap();
+            if st.status.state == RunState::Starting {
+                st.status = CopierStatus { state: RunState::Running, mode: Some(mode), error: None, started_at_ms: Some(now_ms()) };
+            }
+            st.status.clone()
+        };
+        self.sink.status(&status);
+        status
     }
 }
 
@@ -838,6 +875,46 @@ mod tests {
         let pkg: serde_json::Value = serde_json::from_str(include_str!("../../package.json")).unwrap();
         assert_eq!(pkg["version"], app_version(), "run scripts/bump-version.sh to keep versions in sync");
         copier_core::update::Version::parse(app_version()).expect("app version is X.Y.Z");
+    }
+
+    #[test]
+    fn stop_reports_stopping_at_once_and_signals_the_run() {
+        let (svc, rec, _dir) = service();
+        let (tx, mut rx) = oneshot::channel();
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        svc.state.lock().unwrap().status = CopierStatus { state: RunState::Running, mode: Some(Mode::DryRun), error: None, started_at_ms: Some(1) };
+        svc.arm_stop(tx, cmd_tx);
+
+        let status = svc.stop();
+        assert_eq!((status.state, status.mode), (RunState::Stopping, Some(Mode::DryRun)));
+        assert_eq!(rec.statuses.lock().unwrap().last().map(|s| s.state), Some(RunState::Stopping), "the UI hears it right away");
+        assert!(rx.try_recv().is_ok(), "the run is told to stop");
+        // Pressing again changes nothing (and doesn't fail).
+        assert_eq!(svc.stop().state, RunState::Stopping);
+    }
+
+    #[test]
+    fn stop_while_starting_stops_the_engine_as_soon_as_it_runs() {
+        let (svc, _rec, _dir) = service();
+        svc.state.lock().unwrap().status = CopierStatus { state: RunState::Starting, mode: Some(Mode::DryRun), error: None, started_at_ms: None };
+        assert_eq!(svc.stop().state, RunState::Stopping);
+
+        // Start-up finishes afterwards: the engine is stopped at once…
+        let (tx, mut rx) = oneshot::channel();
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        svc.arm_stop(tx, cmd_tx);
+        assert!(rx.try_recv().is_ok());
+        assert!(svc.state.lock().unwrap().commands.is_none());
+        // …and the copier is never reported as running.
+        assert_eq!(svc.mark_running(Mode::DryRun).state, RunState::Stopping);
+    }
+
+    #[tokio::test]
+    async fn start_is_refused_while_stopping() {
+        let (svc, _rec, _dir) = service();
+        svc.save_settings(settings()).unwrap();
+        svc.state.lock().unwrap().status.state = RunState::Stopping;
+        assert!(svc.start(false, None).await.unwrap_err().contains("still stopping"));
     }
 
     #[test]

@@ -31,6 +31,8 @@ struct MockState {
     pnl: HashMap<i64, i64>,
     /// First deposit per account, in cents (default 100,000.00); made at REGISTERED_MS.
     deposits: HashMap<i64, i64>,
+    /// Leave balance (trader) requests unanswered, like a stalled connection.
+    stall_trader: bool,
 }
 
 /// When the mock accounts were registered (their first deposit).
@@ -103,6 +105,9 @@ fn spawn_mock_with_state(state: std::sync::Arc<std::sync::Mutex<MockState>>, rej
                     ..Default::default()
                 }, None)
             } else if pt == proto::ProtoOaTraderReq::PAYLOAD_TYPE {
+                if shared.lock().unwrap().stall_trader {
+                    continue;
+                }
                 let r: proto::ProtoOaTraderReq = decode(&req).unwrap();
                 let balance = shared.lock().unwrap().balances.get(&r.ctid_trader_account_id).copied().unwrap_or(10_000_000);
                 envelope(&proto::ProtoOaTraderRes {
@@ -924,6 +929,45 @@ async fn supervisor_reconnects_resyncs_and_keeps_copying() {
     handle.stop();
     tokio::time::timeout(Duration::from_secs(2), handle.join()).await.unwrap().unwrap();
     assert!(mocks.lock().unwrap().iter_mut().all(|m| m.trading.try_recv().is_err()), "dry-run sends nothing");
+}
+
+/// A connector whose connection attempt never finishes.
+struct HangingConnector;
+
+impl runner::Connector for HangingConnector {
+    fn connect(&mut self, _refresh_token: bool) -> runner::ConnectFuture<'_> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test]
+async fn stop_does_not_wait_for_a_reconnect_attempt() {
+    let state: Shared<MockState> = Default::default();
+    let (client, events, first) = spawn_mock_with_state(state.clone(), false);
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let engine = Engine::start(setup(Mode::DryRun, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    let handle = runner::spawn_supervised(engine, events, HangingConnector, None);
+    drop(first); // connection lost → reconnect after 1 s, which never completes
+    next_engine_event(&mut out, |e| matches!(e, EngineEvent::Reconnecting { .. })).await;
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    handle.stop();
+    tokio::time::timeout(Duration::from_millis(500), handle.join()).await.expect("stopped at once").unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_does_not_wait_for_a_stalled_balance_refresh() {
+    let state: Shared<MockState> = Default::default();
+    let (client, events, _mock) = spawn_mock_with_state(state.clone(), false);
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    let engine = Engine::start(setup(Mode::DryRun, &client, FollowerSettings::new(5_100_002)), out_tx).await.unwrap();
+    state.lock().unwrap().stall_trader = true;
+    let handle = runner::spawn_supervised(engine, events, HangingConnector, None);
+    // The 15 s balance refresh starts and waits for an answer that doesn't come
+    // (each request would only time out after 15 s).
+    tokio::time::sleep(runner::RISK_REFRESH + Duration::from_secs(1)).await;
+    assert!(!handle.is_finished());
+    handle.stop();
+    tokio::time::timeout(Duration::from_secs(1), handle.join()).await.expect("stopped without waiting for the refresh").unwrap();
 }
 
 #[tokio::test]

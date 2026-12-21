@@ -1,7 +1,7 @@
 // Mirrors the JSON produced by the Rust side (copier-core + src-tauri/service.rs).
 
 export type Mode = 'dryRun' | 'live';
-export type RunState = 'stopped' | 'starting' | 'running';
+export type RunState = 'stopped' | 'starting' | 'running' | 'stopping';
 
 export interface CopierStatus {
   state: RunState;
