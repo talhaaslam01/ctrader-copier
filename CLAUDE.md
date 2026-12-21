@@ -46,7 +46,7 @@ SCREENSHOT_DIR=<dir> npm run e2e                # Playwright on the mock backend
 npm run dev                                     # UI in a browser with sample data
 npx tauri build --debug --no-bundle             # desktop binary → target/debug/copier-desktop
 
-scripts/bump-version.sh X.Y.Z                   # set the version everywhere + CHANGELOG section; merging to main releases vX.Y.Z
+scripts/bump-version.sh X.Y.Z                   # set the version everywhere + CHANGELOG section; merging to main releases vX.Y.Z once CI passes
 
 # run the desktop app in WSLg with .env credentials (from repo root)
 set -a; . ./.env; set +a; ./target/debug/copier-desktop   # build it with `npx tauri build --debug --no-bundle` first; a plain cargo build loads the dev server (blank "could not connect to localhost" page)

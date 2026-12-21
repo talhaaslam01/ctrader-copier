@@ -1,12 +1,20 @@
-# When code lands on main: if the version in Cargo.toml has no release yet,
-# build the portable Windows (zip) and Linux (tar.gz) apps and publish GitHub
-# Release v<version> with checksums and the matching CHANGELOG section as notes.
+# After CI has passed on main (tests and both builds), never before: if the
+# version in Cargo.toml has no release yet, build the portable Windows (zip)
+# and Linux (tar.gz) apps from the commit CI tested and publish GitHub Release
+# v<version> with checksums and the matching CHANGELOG section as notes.
+# A manual run ("Run workflow") releases the current main without waiting.
 name: Release
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
+
+env:
+  # The commit CI tested (manual runs: the commit they were started on).
+  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 permissions:
   contents: write
@@ -19,6 +27,8 @@ jobs:
   # Releases follow the version in Cargo.toml: v<version> is published once.
   version:
     name: Check version
+    # Only after a successful CI run for a push to main.
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -26,6 +36,8 @@ jobs:
       notes: ${{ steps.v.outputs.notes }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
       - id: v
         env:
           GH_TOKEN: ${{ github.token }}
@@ -51,6 +63,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install NASM (aws-lc-rs on Windows)
@@ -84,6 +98,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
       - name: Tauri system dependencies
         run: |
           sudo apt-get update
@@ -114,6 +130,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -133,4 +151,4 @@ jobs:
             echo "Each archive has a README and a \`.sha256\` checksum. The copier starts in dry run; live copying needs \"Go live\" and the master login."
           } > notes.md
           ls -l dist
-          gh release create "v$VERSION" dist/* --title "cTrader Copier v$VERSION" --notes-file notes.md --target "$GITHUB_SHA"
+          gh release create "v$VERSION" dist/* --title "cTrader Copier v$VERSION" --notes-file notes.md --target "$SHA"
