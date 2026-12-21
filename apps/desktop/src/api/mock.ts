@@ -219,9 +219,9 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
     activity = [...activity, entry].slice(-2000);
     listeners.forEach((l) => l.activity?.(entry));
   };
-  const setStatus = (s: CopierStatus) => {
-    status = s;
-    listeners.forEach((l) => l.status?.(s));
+  const setStatus = (s: Omit<CopierStatus, 'seq'>) => {
+    status = { ...s, seq: status.seq + 1 };
+    listeners.forEach((l) => l.status?.(status));
   };
   let paused = false;
   const risk = (): EngineSnapshot['risk'] => [
@@ -394,9 +394,10 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
     },
     async stop() {
       if (status.state === 'stopped' || status.state === 'stopping') return status;
-      // Like the app: "stopping" at once, "stopped" once the current step is done.
+      // Like the app: "stopping" at once, "stopped" once the current step is
+      // done, and the reply to this call may arrive after the "stopped" event.
       setStatus({ ...status, state: 'stopping' });
-      const stopping = status;
+      const reply = status;
       setTimeout(() => {
         if (timer) clearInterval(timer);
         timer = null;
@@ -406,7 +407,8 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
         listeners.forEach((l) => l.snapshot?.(snapshot));
         setStatus(STOPPED);
       }, 300);
-      return stopping;
+      await delay(450);
+      return reply;
     },
     async status() {
       return status;

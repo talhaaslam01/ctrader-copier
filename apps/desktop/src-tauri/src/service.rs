@@ -69,11 +69,14 @@ pub struct CopierStatus {
     /// Why the copier last stopped or failed to start.
     pub error: Option<String>,
     pub started_at_ms: Option<i64>,
+    /// Increases with every change. A command's reply can reach the UI after
+    /// newer status events, so the UI ignores a status older than its own.
+    pub seq: u64,
 }
 
 impl CopierStatus {
     fn stopped(error: Option<String>) -> Self {
-        Self { state: RunState::Stopped, mode: None, error, started_at_ms: None }
+        Self { state: RunState::Stopped, mode: None, error, started_at_ms: None, seq: 0 }
     }
 }
 
@@ -154,6 +157,15 @@ struct State {
     stop_requested: bool,
     commands: Option<runner::CommandSender>,
     sign_in: Option<mpsc::Sender<String>>,
+}
+
+impl State {
+    /// Replaces the status, numbered after the previous one.
+    fn set_status(&mut self, mut status: CopierStatus) -> CopierStatus {
+        status.seq = self.status.seq + 1;
+        self.status = status.clone();
+        status
+    }
 }
 
 #[derive(Clone)]
@@ -462,7 +474,7 @@ impl CopierService {
     }
 
     fn set_status(&self, status: CopierStatus) {
-        self.state.lock().unwrap().status = status.clone();
+        let status = self.state.lock().unwrap().set_status(status);
         self.sink.status(&status);
     }
 
@@ -492,7 +504,7 @@ impl CopierService {
                 RunState::Stopping => return Err("the copier is still stopping".into()),
                 RunState::Starting | RunState::Running => return Err("the copier is already running".into()),
             }
-            st.status = CopierStatus { state: RunState::Starting, mode: Some(mode), error: None, started_at_ms: None };
+            st.set_status(CopierStatus { state: RunState::Starting, mode: Some(mode), error: None, started_at_ms: None, seq: 0 });
             st.stop_requested = false;
         }
         self.sink.status(&self.status());
@@ -616,7 +628,8 @@ impl CopierService {
                 if let Some(tx) = st.stop.take() {
                     let _ = tx.send(());
                 }
-                st.status.state = RunState::Stopping;
+                let stopping = CopierStatus { state: RunState::Stopping, ..st.status.clone() };
+                st.set_status(stopping);
             }
             st.status.clone()
         };
@@ -642,7 +655,7 @@ impl CopierService {
         let status = {
             let mut st = self.state.lock().unwrap();
             if st.status.state == RunState::Starting {
-                st.status = CopierStatus { state: RunState::Running, mode: Some(mode), error: None, started_at_ms: Some(now_ms()) };
+                st.set_status(CopierStatus { state: RunState::Running, mode: Some(mode), error: None, started_at_ms: Some(now_ms()), seq: 0 });
             }
             st.status.clone()
         };
@@ -776,6 +789,7 @@ mod tests {
         assert_eq!(statuses.first().map(|s| s.state), Some(RunState::Starting));
         assert_eq!(statuses.first().and_then(|s| s.mode), Some(Mode::DryRun));
         assert_eq!(statuses.last().map(|s| s.state), Some(RunState::Stopped));
+        assert!(statuses.windows(2).all(|w| w[0].seq < w[1].seq), "every status is newer than the last: {statuses:?}");
         assert!(svc.status().error.unwrap().contains("credentials"));
     }
 
@@ -882,11 +896,11 @@ mod tests {
         let (svc, rec, _dir) = service();
         let (tx, mut rx) = oneshot::channel();
         let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
-        svc.state.lock().unwrap().status = CopierStatus { state: RunState::Running, mode: Some(Mode::DryRun), error: None, started_at_ms: Some(1) };
+        svc.state.lock().unwrap().status = CopierStatus { state: RunState::Running, mode: Some(Mode::DryRun), error: None, started_at_ms: Some(1), seq: 5 };
         svc.arm_stop(tx, cmd_tx);
 
         let status = svc.stop();
-        assert_eq!((status.state, status.mode), (RunState::Stopping, Some(Mode::DryRun)));
+        assert_eq!((status.state, status.mode, status.seq), (RunState::Stopping, Some(Mode::DryRun), 6), "numbered after the previous status");
         assert_eq!(rec.statuses.lock().unwrap().last().map(|s| s.state), Some(RunState::Stopping), "the UI hears it right away");
         assert!(rx.try_recv().is_ok(), "the run is told to stop");
         // Pressing again changes nothing (and doesn't fail).
@@ -896,7 +910,7 @@ mod tests {
     #[test]
     fn stop_while_starting_stops_the_engine_as_soon_as_it_runs() {
         let (svc, _rec, _dir) = service();
-        svc.state.lock().unwrap().status = CopierStatus { state: RunState::Starting, mode: Some(Mode::DryRun), error: None, started_at_ms: None };
+        svc.state.lock().unwrap().status = CopierStatus { state: RunState::Starting, mode: Some(Mode::DryRun), error: None, started_at_ms: None, seq: 0 };
         assert_eq!(svc.stop().state, RunState::Stopping);
 
         // Start-up finishes afterwards: the engine is stopped at once…

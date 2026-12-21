@@ -9,6 +9,8 @@ export interface CopierStatus {
   /** Why the copier last stopped or failed to start. */
   error: string | null;
   startedAtMs: number | null;
+  /** Increases with every change: a status older than the one shown is ignored. */
+  seq: number;
 }
 
 export type CredentialsSource = 'env' | 'file' | 'none';
@@ -183,7 +185,7 @@ export interface EngineSnapshot {
   paused: boolean;
 }
 
-export const STOPPED: CopierStatus = { state: 'stopped', mode: null, error: null, startedAtMs: null };
+export const STOPPED: CopierStatus = { state: 'stopped', mode: null, error: null, startedAtMs: null, seq: 0 };
 export const EMPTY_SNAPSHOT: EngineSnapshot = { mode: 'dryRun', master: [], followers: [], masterOrders: [], followerOrders: [], risk: [], paused: false };
 
 export interface ReleaseInfo {

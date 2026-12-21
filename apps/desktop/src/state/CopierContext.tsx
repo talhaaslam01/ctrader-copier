@@ -49,14 +49,19 @@ const initial: State = {
   accountsError: null,
 };
 
+/** The newer of two statuses (replies to commands can arrive after newer events). */
+function newer(current: CopierStatus, next: CopierStatus): CopierStatus {
+  return next.seq >= current.seq ? next : current;
+}
+
 function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'loaded':
-      return { ...state, loaded: true, overview: action.overview, status: action.overview.status, activity: action.activity, snapshot: action.snapshot };
+      return { ...state, loaded: true, overview: action.overview, status: newer(state.status, action.overview.status), activity: action.activity, snapshot: action.snapshot };
     case 'overview':
-      return { ...state, overview: action.overview, status: action.overview.status };
+      return { ...state, overview: action.overview, status: newer(state.status, action.overview.status) };
     case 'status':
-      return { ...state, status: action.status };
+      return { ...state, status: newer(state.status, action.status) };
     case 'activity':
       if (state.activity.some((e) => e.id === action.entry.id)) return state;
       return { ...state, activity: [...state.activity, action.entry].slice(-ACTIVITY_LIMIT) };

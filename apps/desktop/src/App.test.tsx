@@ -24,6 +24,9 @@ describe('App (mock backend)', () => {
     expect(screen.getByTestId('copier-state')).toHaveTextContent('Stopping…');
     expect(screen.getByTestId('stop-button')).toBeDisabled();
     await waitFor(() => expect(screen.getByTestId('copier-state')).toHaveTextContent('Stopped'));
+    // The reply to Stop ("stopping") arrives after the "stopped" event: it must not win.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(screen.getByTestId('copier-state')).toHaveTextContent('Stopped');
   });
 
   it('requires the master login before going live', async () => {
