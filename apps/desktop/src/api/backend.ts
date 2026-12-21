@@ -1,19 +1,11 @@
-import type {
-  AccountSummary,
-  ActivityEntry,
-  CopierSettings,
-  CopierStatus,
-  CredentialsInfo,
-  CredentialsInput,
-  EngineSnapshot,
-  Overview,
-  UpdateCheck,
-} from './types';
+import type { AccountLive, AccountSummary, ActivityEntry, CopierSettings, CopierStatus, CredentialsInfo, CredentialsInput, EngineSnapshot, Overview, UpdateCheck } from './types';
 
 export interface BackendHandlers {
   activity?: (entry: ActivityEntry) => void;
   snapshot?: (snapshot: EngineSnapshot) => void;
   status?: (status: CopierStatus) => void;
+  /** Live balance and equity, while signed in. */
+  accounts?: (live: AccountLive[]) => void;
 }
 
 /** Everything the UI can ask of the app. Implemented by Tauri and by the mock. */

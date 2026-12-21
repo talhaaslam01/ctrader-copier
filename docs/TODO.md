@@ -54,7 +54,7 @@ Dry-run session on 2026-12-21 (US100.cash, FTMO demo): `copier run` + `copier wa
 - [x] Desktop notifications and sound for failed copies, warnings (guards, panic) and disconnects (toggles in Settings).
 - [x] System tray icon (show/quit), keep running in the tray when the window is closed, start with Windows. Auto-reconnect is done (step 4).
 - [ ] Trade history and stats per follower (P/L, slippage, missed copies); latency chart.
-- [x] Equity (not just balance) on account cards.
+- [x] Equity (not just balance) on account cards, updated live: an account monitor (its own read-only connection) polls unrealized P/L every second and takes balance changes from trader updates and deals.
 - [ ] Store credentials and token in the OS keychain (Windows Credential Manager) instead of JSON files.
 - [ ] Decide whether to keep all four color palettes (Slate·Indigo is the default).
 

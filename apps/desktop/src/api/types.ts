@@ -73,6 +73,13 @@ export interface Overview {
   status: CopierStatus;
 }
 
+/** Live figures pushed by the app's account monitor (about once a second). */
+export interface AccountLive {
+  login: number;
+  balance: number;
+  equity: number;
+}
+
 export interface AccountSummary {
   login: number | null;
   ctidTraderAccountId: number;

@@ -112,6 +112,17 @@ describe('App (mock backend)', () => {
     expect(screen.getByText(String(MOCK_LOGINS.master))).toBeInTheDocument();
   });
 
+  it('shows live balance and equity pushed by the account monitor', async () => {
+    const backend = createMockBackend({ autoplay: false });
+    render(<App backend={backend} />);
+    expect(await screen.findByText(String(MOCK_LOGINS.master))).toBeInTheDocument();
+    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10391.5, equity: 10379.25 }]);
+    expect(await screen.findByText(/Equity\s+10,379\.25/)).toBeInTheDocument();
+    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10380.0, equity: 10380.0 }]);
+    expect(await screen.findByText(/10,380\.00/)).toBeInTheDocument();
+    expect(screen.queryByText(/Equity\s+10,379\.25/)).not.toBeInTheDocument();
+  });
+
   it('shows setup steps when nothing is configured', async () => {
     render(<App backend={createMockBackend({ autoplay: false, configured: false, signedIn: false })} />);
     expect(await screen.findByText(/finish setting up/i)).toBeInTheDocument();

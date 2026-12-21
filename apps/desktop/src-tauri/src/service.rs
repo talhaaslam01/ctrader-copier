@@ -37,6 +37,8 @@ pub trait Sink: Send + Sync + 'static {
     fn activity(&self, entry: &ActivityEntry);
     fn snapshot(&self, snapshot: &EngineSnapshot);
     fn status(&self, status: &CopierStatus);
+    /// Live balance and equity from the account monitor.
+    fn accounts(&self, _live: &[crate::monitor::AccountLive]) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -153,6 +155,8 @@ pub struct CopierService {
     data_dir: PathBuf,
     sink: Arc<dyn Sink>,
     state: Arc<Mutex<State>>,
+    /// Background task pushing live balances (see `monitor`).
+    monitor: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -189,7 +193,7 @@ impl CopierService {
             commands: None,
             sign_in: None,
         };
-        Self { data_dir, sink, state: Arc::new(Mutex::new(state)) }
+        Self { data_dir, sink, state: Arc::new(Mutex::new(state)), monitor: Arc::default() }
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -275,6 +279,7 @@ impl CopierService {
 
         let token = auth::exchange_code(&auth::http_client(), &creds, &result?).await.map_err(err)?;
         TokenStore::new(&self.data_dir).save(&token).map_err(err)?;
+        self.stop_account_monitor(); // restarts with the new token on the next accounts load
         Ok(session::list_accounts(&creds, &token).await.map_err(err)?.len())
     }
 
@@ -293,13 +298,32 @@ impl CopierService {
         if self.status().state != RunState::Stopped {
             return Err("stop the copier before signing out".into());
         }
+        self.stop_account_monitor();
         TokenStore::new(&self.data_dir).clear().map_err(err)
+    }
+
+    /// Starts the live balance monitor unless it is already running. Needs a
+    /// Tokio runtime (called from async commands).
+    pub fn ensure_account_monitor(&self) {
+        let mut slot = self.monitor.lock().unwrap();
+        if slot.as_ref().is_some_and(|h| !h.is_finished()) {
+            return;
+        }
+        let (data_dir, sink) = (self.data_dir.clone(), self.sink.clone());
+        *slot = Some(tokio::spawn(async move { crate::monitor::run(&data_dir, sink).await }));
+    }
+
+    pub fn stop_account_monitor(&self) {
+        if let Some(h) = self.monitor.lock().unwrap().take() {
+            h.abort();
+        }
     }
 
     // ---- accounts & settings --------------------------------------------
 
     /// Accessible accounts with balance and type.
     pub async fn accounts(&self) -> Res<Vec<AccountSummary>> {
+        self.ensure_account_monitor();
         let creds = self.credentials()?;
         let token = session::valid_token(&self.data_dir, &creds).await.map_err(err)?;
         let accounts = session::list_accounts(&creds, &token).await.map_err(err)?;

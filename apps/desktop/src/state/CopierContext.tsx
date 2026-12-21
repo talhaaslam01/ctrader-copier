@@ -1,14 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
 import type { Backend } from '../api/backend';
 import { errorMessage } from '../api/backend';
-import type { AccountSummary, ActivityEntry, CopierSettings, CopierStatus, EngineSnapshot, Overview } from '../api/types';
+import type { AccountLive, AccountSummary, ActivityEntry, CopierSettings, CopierStatus, EngineSnapshot, Overview } from '../api/types';
 import { EMPTY_SNAPSHOT, STOPPED } from '../api/types';
 
 const ACTIVITY_LIMIT = 2000;
 /** Balances are reloaded this long after trade activity (lets bursts settle)… */
 export const BALANCE_REFRESH_DELAY_MS = 1500;
-/** …and at this interval while the window is visible. */
-export const BALANCE_REFRESH_INTERVAL_MS = 60_000;
+/** …and fully at this interval while the window is visible (live figures come from the account monitor). */
+export const BALANCE_REFRESH_INTERVAL_MS = 5 * 60_000;
 
 /** Activity after which account balances may have changed. */
 function changesBalances(e: ActivityEntry): boolean {
@@ -34,6 +34,7 @@ type Action =
   | { type: 'snapshot'; snapshot: EngineSnapshot }
   | { type: 'accountsLoading' }
   | { type: 'accounts'; accounts: AccountSummary[] }
+  | { type: 'accountsLive'; live: AccountLive[] }
   | { type: 'accountsError'; error: string }
   | { type: 'settings'; settings: CopierSettings };
 
@@ -65,6 +66,15 @@ function reducer(state: State, action: Action): State {
       return { ...state, accountsLoading: true, accountsError: null };
     case 'accounts':
       return { ...state, accounts: action.accounts, accountsLoading: false, accountsError: null };
+    case 'accountsLive': {
+      if (!state.accounts) return state;
+      const byLogin = new Map(action.live.map((a) => [a.login, a]));
+      const accounts = state.accounts.map((a) => {
+        const live = a.login != null ? byLogin.get(a.login) : undefined;
+        return live ? { ...a, balance: live.balance, equity: live.equity } : a;
+      });
+      return { ...state, accounts };
+    }
     case 'accountsError':
       return { ...state, accountsLoading: false, accountsError: action.error };
     case 'settings':
@@ -157,6 +167,7 @@ export function CopierProvider({ backend, children }: { backend: Backend; childr
         },
         snapshot: (snapshot) => dispatch({ type: 'snapshot', snapshot }),
         status: (status) => dispatch({ type: 'status', status }),
+        accounts: (live) => dispatch({ type: 'accountsLive', live }),
       });
       const [overview, activity, snapshot] = await Promise.all([backend.overview(), backend.activity(), backend.snapshot()]);
       if (cancelled) return;

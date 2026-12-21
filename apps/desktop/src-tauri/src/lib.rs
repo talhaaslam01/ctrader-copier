@@ -1,6 +1,7 @@
 //! cTrader Copier desktop app (Tauri 2).
 
 mod commands;
+pub mod monitor;
 pub mod service;
 mod tray_host;
 
@@ -69,6 +70,7 @@ pub mod events {
     pub const ACTIVITY: &str = "copier:activity";
     pub const SNAPSHOT: &str = "copier:snapshot";
     pub const STATUS: &str = "copier:status";
+    pub const ACCOUNTS: &str = "copier:accounts";
 }
 
 struct TauriSink(AppHandle);
@@ -82,6 +84,9 @@ impl Sink for TauriSink {
     }
     fn status(&self, status: &CopierStatus) {
         let _ = self.0.emit(events::STATUS, status);
+    }
+    fn accounts(&self, live: &[monitor::AccountLive]) {
+        let _ = self.0.emit(events::ACCOUNTS, live);
     }
 }
 

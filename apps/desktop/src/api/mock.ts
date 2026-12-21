@@ -3,6 +3,7 @@
 // screenshots. It never talks to cTrader.
 import type { Backend, BackendHandlers } from './backend';
 import type {
+  AccountLive,
   AccountSummary,
   ActivityEntry,
   CopierSettings,
@@ -191,6 +192,8 @@ export type MockBackend = Backend & {
   readonly openedUrls: string[];
   /** Test hook: emits an engine event as if the copier produced it. */
   emitActivity(event: EngineEvent): void;
+  /** Test hook: pushes live balances as the account monitor would. */
+  emitAccountsLive(live: AccountLive[]): void;
 };
 
 export function createMockBackend(opts: MockOptions = {}): MockBackend {
@@ -253,6 +256,10 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
     if (stepIndex % SCRIPT.length === 0) sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: sim.nextSimId };
     events.forEach((e) => push(e));
     publish(mode);
+    // Open positions make the equity drift, as the account monitor would show.
+    const drift = sim.master.length ? Math.round(Math.sin(stepIndex) * 4200) / 100 : 0;
+    const live = ACCOUNTS.map((a) => ({ login: a.login!, balance: a.balance!, equity: Math.round((a.equity! + drift) * 100) / 100 }));
+    listeners.forEach((l) => l.accounts?.(live));
   };
 
   if (seedActivity) {
@@ -268,6 +275,7 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
     sentNotifications,
     openedUrls,
     emitActivity: (event: EngineEvent) => push(event),
+    emitAccountsLive: (live: AccountLive[]) => listeners.forEach((l) => l.accounts?.(live)),
     async appVersion() {
       return '0.1.0';
     },

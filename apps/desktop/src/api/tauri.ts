@@ -4,10 +4,10 @@ import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart';
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import type { Backend, BackendHandlers } from './backend';
-import type { ActivityEntry, CopierStatus, EngineSnapshot } from './types';
+import type { AccountLive, ActivityEntry, CopierStatus, EngineSnapshot } from './types';
 
 /** Must match `events` in src-tauri/src/lib.rs. */
-const EVENTS = { activity: 'copier:activity', snapshot: 'copier:snapshot', status: 'copier:status' } as const;
+const EVENTS = { activity: 'copier:activity', snapshot: 'copier:snapshot', status: 'copier:status', accounts: 'copier:accounts' } as const;
 
 export function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -48,6 +48,7 @@ export const tauriBackend: Backend = {
       listen<ActivityEntry>(EVENTS.activity, (e) => h.activity?.(e.payload)),
       listen<EngineSnapshot>(EVENTS.snapshot, (e) => h.snapshot?.(e.payload)),
       listen<CopierStatus>(EVENTS.status, (e) => h.status?.(e.payload)),
+      listen<AccountLive[]>(EVENTS.accounts, (e) => h.accounts?.(e.payload)),
     ]);
     return () => unlisten.forEach((u) => u());
   },
