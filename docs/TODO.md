@@ -1,19 +1,23 @@
 # TODO
 
-Remaining work after the desktop app's first version (updated 2026-12-20). Spec: [REQUIREMENTS.md](REQUIREMENTS.md).
+Remaining work after the desktop app's first version (updated 2026-12-21). Spec: [REQUIREMENTS.md](REQUIREMENTS.md).
 
-## 0. Validate against real FTMO events (needs an open market, done by the user)
+## 0. Validate against real FTMO events
 
-- [ ] Run a dry run (`copier run` or the app) plus `copier watch <master login>`. **The user** places test trades on the master: market with SL/TP, limit/stop (edit, cancel), manual partial close, multi-level TP, break-even.
-- [ ] Check these assumptions against the logs (`~/.local/share/ctrader-copier/events-<login>.log`, `copier.log`):
-  - [ ] A master TP-level fill arrives as a closing order of type `STOP_LOSS_TAKE_PROFIT`, so it is classified as a protection reduction (not mirrored), while manual partial closes are mirrored.
-  - [ ] Follower positions echo the order `label` (`cpy:<master position id>`), which the engine uses to link copies.
-  - [ ] `slippageInPoints` units: assumed 1 point = 10^-digits (3 pips = 30 points on 5-digit FX).
-  - [ ] Advanced TP levels: confirm whether `advancedTakeProfit` includes the final TP or only the extra levels.
-  - [ ] Pending orders: a new master limit/stop order arrives as `ORDER_ACCEPTED` with `positionId` already set (copies are labelled with it); edits arrive as `ORDER_REPLACED`; a fill arrives as `ORDER_FILLED` with the opened position.
-  - [ ] Follower pending copies echo the `cpy:` label on their orders.
-  - [ ] Loss guards: compare the dashboard's equity, start-of-day balance and limit floors with FTMO's account metrics.
-- [ ] Fix whatever differs, then merge `feat/connectivity` → `feat/copy-engine` → `feat/gui` into `main`.
+Dry-run session on 2026-12-21 (US100.cash, FTMO demo): `copier run` + `copier watch` on the master and the follower (the follower watcher stayed silent throughout).
+
+- [x] Market order with SL/TP, SL/TP changes, manual partial close, full close, TP level + final TP, limit (edit, SL/TP added/changed, cancel), stop (cancel), limit that filled, SL hit, trade opened while the copier was off.
+- [x] A master TP-level fill arrives as a closing order of type `STOP_LOSS_TAKE_PROFIT` (classified as a protection reduction, not mirrored); manual partial closes are `MARKET` closing orders (mirrored).
+- [x] `advancedTakeProfit` holds only the extra levels; the final TP stays in `takeProfit` (as a separate `STOP_LOSS_TAKE_PROFIT` order).
+- [x] Pending orders: `ORDER_ACCEPTED` already carries `positionId`; edits (price, relative SL/TP) arrive as `ORDER_REPLACED`; a fill arrives as `ORDER_FILLED` with the position.
+- [x] A market order's SL/TP arrives ~2 ms after the fill (separate server `STOP_LOSS_TAKE_PROFIT` order); live copies get it through the post-fill amend.
+- [x] Loss guards: day starts at Prague midnight; start-of-day balance from today's deals matched the deals exactly (−0.30 on the master); follower floors 95,000 / 90,000 on a 100,000 account.
+- Fixed during the session: a manual close of a position with SL/TP reports volume 0 with status `CREATED` (cause was reported as SL/TP, one event late); trades opened while the copier was off were not checked at start-up.
+- [ ] Not exercised yet: cTrader's automatic break-even and trailing stop (`break_even_protection` / `trailing_stop_loss` stayed empty).
+- [ ] Needs live copying (user's decision): follower positions and pending copies echo the `cpy:` label; `slippageInPoints` units (assumed 1 point = 10^-digits).
+- [ ] Improvement: send the master's relative SL/TP with the copy's market order, so the copy is protected from its fill instead of after the post-fill amend.
+- [ ] Dry run only: the simulation doesn't model the follower's own TP levels, so after a master TP-level fill it still shows the full copy volume.
+- [ ] Merge into `main` once the user has validated (releases v0.1.0).
 
 ## 3. Pending orders (done on `feat/pending-orders`, pending real-market validation)
 
