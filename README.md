@@ -4,7 +4,7 @@ Copies trades from one FTMO cTrader account (master) to others (followers) throu
 
 ## Status
 
-Version 0.1.0. Every part is tested against a fake Open API server, and the copier was checked in **dry run** against real FTMO events (US100.cash, 2026-12-21). Live copying has not been exercised on real accounts yet. See [docs/TODO.md](docs/TODO.md).
+Version 0.2.0. Every part is tested against a fake Open API server, and the copier was checked in **dry run** against real FTMO events (US100.cash, 2026-12-21). Live copying has not been exercised on real accounts yet. See [docs/TODO.md](docs/TODO.md).
 
 | Milestone | State |
 |---|---|
@@ -13,7 +13,7 @@ Version 0.1.0. Every part is tested against a fake Open API server, and the copi
 | 3. Pending orders (limit, stop, stop-limit) | Done; checked in dry run on real events |
 | 4. Reconnect, re-sync, missed trades, saved activity log | Done; missed trades checked on a real account |
 | 5. Risk guards (FTMO loss limits, position cap, panic button, risk meters) | Done; loss-limit figures checked on real accounts |
-| 6. Desktop app (Tauri + React + Mantine) | Done: dashboard with live balances, copy settings, positions, activity, alerts, tray, update check. Trade history/stats still to come |
+| 6. Desktop app (Tauri + React + Mantine) | Done: dashboard with live balances, copy settings, positions, trade history and stats (P/L, slippage, latency, missed copies), activity, alerts, tray, update check |
 | 7. Windows and Linux/WSL builds | Portable zip and tar.gz, published on every new version |
 
 ## Layout

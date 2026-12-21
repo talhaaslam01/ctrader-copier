@@ -5,9 +5,12 @@ released once, when it first reaches `main` (see `scripts/bump-version.sh`).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
 - Trade history: a History page with every copy and its result (net P/L after commission and swap, slippage against the master's fill, copy latency), master trades that were not copied and why, per-follower stats and a latency chart; live and dry run kept apart. Stored in `history.db` in the data folder.
 - Loss limits follow FTMO exactly: the account size is the account's first deposit (from cTrader) unless set, so the 10% max loss stays fixed instead of moving with the balance at start; the start-of-day balance also counts deposits and withdrawals. The risk meters show the account size and where it came from.
 - Requests that cTrader rate-limits are retried after the wait it asks for.
+- Stop takes effect at once (it no longer waits for a balance refresh or a reconnect attempt), shows "Stopping…" right away, and also cancels a start that is still connecting.
 - Releases are published only after CI has passed on `main`.
 
 ## [0.1.0] - 2026-12-21
