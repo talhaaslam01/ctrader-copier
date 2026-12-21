@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createMockBackend, MOCK_LOGINS } from './api/mock';
 import App from './App';
 import { render } from '@testing-library/react';
@@ -93,6 +93,23 @@ describe('App (mock backend)', () => {
     expect(toggle).not.toBeChecked();
     // The saved preference is kept for desktops that have a tray.
     expect(JSON.parse(window.localStorage.getItem('copier.alerts') ?? '{"closeToTray":true}').closeToTray).toBe(true);
+  });
+
+  it('reloads balances shortly after trade activity, quietly', async () => {
+    const backend = createMockBackend({ autoplay: false });
+    const accounts = vi.spyOn(backend, 'accounts');
+    render(<App backend={backend} />);
+    await waitFor(() => expect(accounts).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(String(MOCK_LOGINS.master))).toBeInTheDocument();
+
+    // A warning doesn't touch balances; a master close does (once, after a short delay).
+    backend.emitActivity({ type: 'warning', message: 'just a warning' });
+    backend.emitActivity({ type: 'masterChange', description: 'master closed #1 EURUSD (manual)' });
+    backend.emitActivity({ type: 'masterChange', description: 'master closed #2 EURUSD (SL/TP)' });
+    await waitFor(() => expect(accounts).toHaveBeenCalledTimes(2), { timeout: 4000 });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(accounts).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(String(MOCK_LOGINS.master))).toBeInTheDocument();
   });
 
   it('shows setup steps when nothing is configured', async () => {

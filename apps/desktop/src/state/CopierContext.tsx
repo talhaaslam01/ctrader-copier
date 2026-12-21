@@ -1,10 +1,19 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
 import type { Backend } from '../api/backend';
 import { errorMessage } from '../api/backend';
 import type { AccountSummary, ActivityEntry, CopierSettings, CopierStatus, EngineSnapshot, Overview } from '../api/types';
 import { EMPTY_SNAPSHOT, STOPPED } from '../api/types';
 
 const ACTIVITY_LIMIT = 2000;
+/** Balances are reloaded this long after trade activity (lets bursts settle)… */
+export const BALANCE_REFRESH_DELAY_MS = 1500;
+/** …and at this interval while the window is visible. */
+export const BALANCE_REFRESH_INTERVAL_MS = 60_000;
+
+/** Activity after which account balances may have changed. */
+function changesBalances(e: ActivityEntry): boolean {
+  return e.type === 'masterChange' || e.type === 'followerFilled' || (e.type === 'action' && e.mode === 'live');
+}
 
 interface State {
   loaded: boolean;
@@ -93,12 +102,59 @@ export function CopierProvider({ backend, children }: { backend: Backend; childr
     dispatch({ type: 'overview', overview: await backend.overview() });
   }, [backend]);
 
+  // Background reload of balances: no spinner, and a failure keeps the last
+  // figures (the Refresh button reports errors). Requests that arrive while
+  // one is running are folded into one more run.
+  const signedIn = useRef(false);
+  useEffect(() => {
+    signedIn.current = !!state.overview?.signedIn && state.overview.credentials.source !== 'none';
+  }, [state.overview]);
+  const refreshing = useRef(false);
+  const again = useRef(false);
+  const quietRefreshAccounts = useCallback(async () => {
+    if (!signedIn.current) return;
+    if (refreshing.current) {
+      again.current = true;
+      return;
+    }
+    refreshing.current = true;
+    try {
+      do {
+        again.current = false;
+        try {
+          dispatch({ type: 'accounts', accounts: await backend.accounts() });
+        } catch {
+          // keep the last figures
+        }
+      } while (again.current);
+    } finally {
+      refreshing.current = false;
+    }
+  }, [backend]);
+
+  const balanceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    const every = setInterval(() => {
+      if (document.visibilityState === 'visible') void quietRefreshAccounts();
+    }, BALANCE_REFRESH_INTERVAL_MS);
+    return () => {
+      clearInterval(every);
+      if (balanceTimer.current) clearTimeout(balanceTimer.current);
+    };
+  }, [quietRefreshAccounts]);
+
   useEffect(() => {
     let unsubscribe: (() => void) | undefined;
     let cancelled = false;
     (async () => {
       unsubscribe = await backend.subscribe({
-        activity: (entry) => dispatch({ type: 'activity', entry }),
+        activity: (entry) => {
+          dispatch({ type: 'activity', entry });
+          if (changesBalances(entry)) {
+            if (balanceTimer.current) clearTimeout(balanceTimer.current);
+            balanceTimer.current = setTimeout(() => void quietRefreshAccounts(), BALANCE_REFRESH_DELAY_MS);
+          }
+        },
         snapshot: (snapshot) => dispatch({ type: 'snapshot', snapshot }),
         status: (status) => dispatch({ type: 'status', status }),
       });
@@ -111,7 +167,7 @@ export function CopierProvider({ backend, children }: { backend: Backend; childr
       cancelled = true;
       unsubscribe?.();
     };
-  }, [backend, refreshAccounts]);
+  }, [backend, refreshAccounts, quietRefreshAccounts]);
 
   const value = useMemo<CopierContextValue>(
     () => ({
