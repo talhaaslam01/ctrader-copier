@@ -81,6 +81,8 @@ export interface AccountLive {
   balance: number;
   equity: number;
   openPositions: number;
+  /** Today's start and the FTMO limits, once known (every account, master included). */
+  risk: RiskStatus | null;
 }
 
 export interface AccountSummary {
@@ -157,8 +159,8 @@ export interface OrderView {
   positionId: number | null;
 }
 
-export interface RiskView {
-  login: number;
+/** FTMO loss-limit state of one account. */
+export interface RiskStatus {
   balance: number;
   equity: number;
   dayStartBalance: number;
@@ -170,8 +172,13 @@ export interface RiskView {
   /** Share of the allowance used, in percent (100 = limit reached). */
   dailyUsedPct: number | null;
   maxUsedPct: number | null;
-  /** Why new copies are blocked, if they are. */
+  /** Why new copies are (or would be) blocked, if they are. */
   blocked: string | null;
+}
+
+/** A follower's loss-limit state as the running copier sees it (its guard). */
+export interface RiskView extends RiskStatus {
+  login: number;
 }
 
 export interface EngineSnapshot {
@@ -201,40 +208,53 @@ export interface UpdateCheck {
   updateAvailable: boolean;
 }
 
-// ---- trade history (history.db) -------------------------------------------
+// ---- trade history (from cTrader's deal history + history.db) ----------------
 
-export interface HistoryQuery {
-  mode: Mode;
-  /** One follower's login, or null for all. */
-  follower: number | null;
-  /** Only records from this time on (Unix ms). */
-  sinceMs: number | null;
+export type HistoryPeriod = 'today' | 'week';
+
+export interface TradeHistoryQuery {
+  /** One account's login, or null for the master and all followers. */
+  account: number | null;
+  period: HistoryPeriod;
 }
 
-/** One follower copy and its result. */
-export interface CopyRecord {
-  id: number;
-  mode: Mode;
-  followerLogin: number;
-  followerPositionId: number;
-  masterPositionId: number;
+/** A closed trade (one closing deal) as cTrader reports it. */
+export interface TradeRow {
+  login: number;
+  positionId: number;
   symbol: string;
   side: 'Buy' | 'Sell';
   lots: number;
-  masterPrice: number | null;
-  fillPrice: number | null;
-  /** Pips worse than the master's fill (negative = better). Live only. */
-  slippagePips: number | null;
-  /** Master fill → follower fill. Live only. */
-  latencyMs: number | null;
-  openedMs: number;
-  closedLots: number;
+  openPrice: number | null;
   closePrice: number | null;
-  /** Realized net P/L so far; null if not known (dry run, closed while off). */
-  pnl: number | null;
-  /** null while (part of) the copy is open. */
-  closedMs: number | null;
-  note: string | null;
+  closedMs: number;
+  /** Commission, swap and fees (usually negative). */
+  costs: number;
+  netPnl: number;
+  /** Follower trade: the master position it copied. */
+  copyOf: number | null;
+  /** Master trade: how many follower copies were made. */
+  copies: number;
+}
+
+export interface CopyStats {
+  copies: number;
+  avgSlippagePips: number | null;
+  maxSlippagePips: number | null;
+  latencyMedianMs: number | null;
+  latencyP95Ms: number | null;
+  missed: number;
+}
+
+export interface AccountHistory {
+  login: number;
+  trades: number;
+  wins: number;
+  losses: number;
+  netPnl: number;
+  costs: number;
+  /** Followers only. */
+  copy: CopyStats | null;
 }
 
 /** A master trade that was not copied to a follower. */
@@ -248,26 +268,20 @@ export interface SkipRecord {
   timeMs: number;
 }
 
-/** Totals for one follower (followerLogin 0 = all followers). */
-export interface HistoryStats {
-  followerLogin: number;
-  copies: number;
-  open: number;
-  closed: number;
-  netPnl: number | null;
-  wins: number;
-  losses: number;
-  avgSlippagePips: number | null;
-  maxSlippagePips: number | null;
-  latencyMedianMs: number | null;
-  latencyP95Ms: number | null;
-  missed: number;
+export interface LatencyPoint {
+  timeMs: number;
+  login: number;
+  symbol: string;
+  latencyMs: number;
 }
 
-export interface HistoryReport {
+export interface TradeHistory {
+  sinceMs: number;
+  /** Master first, then followers. */
+  accounts: AccountHistory[];
   /** Newest first, at most 500. */
-  copies: CopyRecord[];
+  trades: TradeRow[];
   skips: SkipRecord[];
-  followers: HistoryStats[];
-  total: HistoryStats;
+  /** Live copies, oldest first. */
+  latency: LatencyPoint[];
 }

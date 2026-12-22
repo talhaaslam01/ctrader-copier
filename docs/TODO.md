@@ -53,7 +53,8 @@ Dry-run session on 2026-12-21 (US100.cash, FTMO demo): `copier run` + `copier wa
 - [x] Save the activity log to disk (`activity.jsonl`, done in step 4).
 - [x] Desktop notifications and sound for failed copies, warnings (guards, panic) and disconnects (toggles in Settings).
 - [x] System tray icon (show/quit), keep running in the tray when the window is closed, start with Windows. Auto-reconnect is done (step 4).
-- [x] Trade history and stats per follower (P/L, slippage, missed copies); latency chart. History page with live/dry-run, follower and period filters; records in `history.db` (`history.rs`). P/L comes from the copies' closing deals; copies that closed while the copier was off are marked without a result.
+- [x] Trade history and stats per follower (P/L, slippage, missed copies); latency chart. Since v0.3.0 the closed trades and P/L come from cTrader's deal list (`trades.rs`), copies linked by the `cpy:` deal label; `history.db` adds slippage, latency and missed copies.
+- [x] Dashboard account cards combine balance, equity, today's P/L and the FTMO meters for every account (master included), computed by the account monitor whether the copier runs or not. History page with live/dry-run, follower and period filters; records in `history.db` (`history.rs`). P/L comes from the copies' closing deals; copies that closed while the copier was off are marked without a result.
 - [x] Equity (not just balance) on account cards, updated live: an account monitor (its own read-only connection) polls unrealized P/L every second and takes balance changes from trader updates and deals.
 - [ ] Store credentials and token in the OS keychain (Windows Credential Manager) instead of JSON files.
 - [ ] Decide whether to keep all four color palettes (Slate·Indigo is the default).

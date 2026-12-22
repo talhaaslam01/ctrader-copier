@@ -22,6 +22,8 @@ interface State {
   activity: ActivityEntry[];
   snapshot: EngineSnapshot;
   accounts: AccountSummary[] | null;
+  /** Latest figures from the account monitor, by login. */
+  live: Record<number, AccountLive>;
   accountsLoading: boolean;
   accountsError: string | null;
 }
@@ -45,6 +47,7 @@ const initial: State = {
   activity: [],
   snapshot: EMPTY_SNAPSHOT,
   accounts: null,
+  live: {},
   accountsLoading: false,
   accountsError: null,
 };
@@ -72,13 +75,14 @@ function reducer(state: State, action: Action): State {
     case 'accounts':
       return { ...state, accounts: action.accounts, accountsLoading: false, accountsError: null };
     case 'accountsLive': {
-      if (!state.accounts) return state;
+      const live = Object.fromEntries(action.live.map((a) => [a.login, a]));
+      if (!state.accounts) return { ...state, live };
       const byLogin = new Map(action.live.map((a) => [a.login, a]));
       const accounts = state.accounts.map((a) => {
         const live = a.login != null ? byLogin.get(a.login) : undefined;
         return live ? { ...a, balance: live.balance, equity: live.equity, openPositions: live.openPositions } : a;
       });
-      return { ...state, accounts };
+      return { ...state, accounts, live };
     }
     case 'accountsError':
       return { ...state, accountsLoading: false, accountsError: action.error };

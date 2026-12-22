@@ -5,7 +5,6 @@ import { ActivityList } from '../components/ActivityList';
 import { CopierControl } from '../components/CopierControl';
 import { InfoNote } from '../components/InfoNote';
 import { PageHeader } from '../components/PageHeader';
-import { RiskMeters } from '../components/RiskMeters';
 import { StatCard } from '../components/StatCard';
 import { accountName } from '../lib/accounts';
 import { averageLatency } from '../lib/format';
@@ -45,7 +44,7 @@ function Onboarding() {
 const ROLE_ORDER = { master: 0, follower: 1, unused: 2 } as const;
 
 export function Dashboard() {
-  const { overview, accounts, accountsLoading, accountsError, refreshAccounts, snapshot, activity, status } = useCopier();
+  const { overview, accounts, live, accountsLoading, accountsError, refreshAccounts, snapshot, activity, status } = useCopier();
   const navigate = useNavigate();
   const settings = overview?.settings ?? null;
   const latency = averageLatency(activity);
@@ -75,11 +74,14 @@ export function Dashboard() {
           <StatCard label="Copy latency" value={latency != null ? `${latency} ms` : '—'} icon={<IconClockHour4 size={18} stroke={1.7} />} hint="Master fill → follower fill" />
         </SimpleGrid>
 
-        <RiskMeters risk={snapshot.risk} />
-
         <div>
           <Group justify="space-between" mb="sm">
-            <Title order={4}>Accounts</Title>
+            <Stack gap={0}>
+              <Title order={4}>Accounts</Title>
+              <Text size="xs" c="dimmed">
+                Live balance, today&apos;s P/L and FTMO loss limits (the day resets at midnight Prague time).
+              </Text>
+            </Stack>
             <Button variant="subtle" color="gray" size="xs" leftSection={<IconRefresh size={14} />} onClick={refreshAccounts} loading={accountsLoading} disabled={!overview?.signedIn}>
               Refresh
             </Button>
@@ -99,14 +101,16 @@ export function Dashboard() {
               </Text>
             )
           ) : (
-            <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
+            <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
               {sorted.map((a) => (
                 <AccountCard
                   key={a.ctidTraderAccountId}
                   account={a}
+                  live={a.login != null ? live[a.login] : undefined}
                   role={role(a.login)}
                   name={accountName(settings, a.login)}
                   follower={settings?.followers.find((f) => f.login === a.login)}
+                  guard={status.state === 'running' ? snapshot.risk.find((r) => r.login === a.login) : undefined}
                 />
               ))}
             </SimpleGrid>

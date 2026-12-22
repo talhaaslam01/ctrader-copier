@@ -1,8 +1,13 @@
-//! Live balance and equity for the account cards.
+//! Live figures for the account cards: balance, equity, today's P/L and the
+//! FTMO loss limits of every account (master included), whether the copier
+//! runs or not.
 //!
 //! Keeps its own connection, independent of the copier: asks cTrader for each
 //! account's unrealized P/L every second, takes balance changes from trader
-//! updates and deals, and reconnects on its own. Only read-only requests.
+//! updates and deals, reads each account's start-of-day balance and first
+//! deposit (the FTMO account size), and reconnects on its own. The connection
+//! is shared ([`Hub`]) for other read-only requests such as the trade history.
+//! Only read-only requests.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -10,6 +15,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use copier_core::api::{Unrealized, money};
+use copier_core::engine::risk::{self, AccountSizeSource, RiskLimits, RiskStatus};
+use copier_core::engine::settings::{CopierSettings, FollowerSettings};
 use copier_core::{AppCredentials, Client, Environment, EventReceiver, ServerEvent, session};
 use serde::Serialize;
 
@@ -30,6 +37,28 @@ pub struct AccountLive {
     pub balance: f64,
     pub equity: f64,
     pub open_positions: usize,
+    /// FTMO limits and today's start, once the start-of-day balance and the
+    /// account size are known.
+    pub risk: Option<RiskStatus>,
+}
+
+/// The monitor's connection, for other read-only requests while it is up.
+#[derive(Clone)]
+pub struct ReadClients {
+    /// Client per trading account (ctid account id), already authorized.
+    pub clients: HashMap<i64, Client>,
+    /// Login → ctid account id.
+    pub ids: HashMap<i64, i64>,
+}
+
+pub type Hub = Arc<std::sync::RwLock<Option<ReadClients>>>;
+
+/// The FTMO basis of one account.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Basis {
+    limits: RiskLimits,
+    /// `account_size` from the settings, if set.
+    size_override: Option<f64>,
 }
 
 /// The connection must be re-established.
@@ -43,13 +72,80 @@ pub struct Tracker {
     logins: HashMap<i64, i64>,
     balances: HashMap<i64, f64>,
     stale: HashSet<i64>,
+    /// Start-of-day balance and the day (Prague midnight, ms) it is for.
+    day_start: HashMap<i64, (i64, f64)>,
+    /// Account size found on cTrader (first deposit, or the balance as a fallback).
+    size: HashMap<i64, (f64, AccountSizeSource)>,
+    /// Limits per login from the settings (FTMO defaults for other accounts).
+    basis: HashMap<i64, Basis>,
 }
 
 impl Tracker {
     pub fn new(accounts: impl IntoIterator<Item = (i64, i64)>) -> Self {
         let logins: HashMap<i64, i64> = accounts.into_iter().collect();
         let stale = logins.keys().copied().collect();
-        Self { logins, balances: HashMap::new(), stale }
+        Self { logins, balances: HashMap::new(), stale, day_start: HashMap::new(), size: HashMap::new(), basis: HashMap::new() }
+    }
+
+    /// Takes the followers' limits and account sizes from the settings; the
+    /// master and other accounts use the FTMO defaults.
+    pub fn set_settings(&mut self, settings: Option<&CopierSettings>) {
+        self.basis = self
+            .logins
+            .values()
+            .map(|&login| {
+                let f = settings.and_then(|s| s.followers.iter().find(|f| f.login == login)).cloned().unwrap_or_else(|| FollowerSettings::new(login));
+                (login, Basis { limits: f.risk_limits(), size_override: f.account_size })
+            })
+            .collect();
+    }
+
+    /// Accounts without a start-of-day balance for `day_ms` yet.
+    pub fn needs_day_start(&self, day_ms: i64) -> Vec<i64> {
+        let mut ids: Vec<i64> = self.balances.keys().copied().filter(|id| self.day_start.get(id).is_none_or(|(d, _)| *d != day_ms)).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    pub fn set_day_start(&mut self, account_id: i64, day_ms: i64, balance: f64) {
+        self.day_start.insert(account_id, (day_ms, balance));
+    }
+
+    /// Accounts whose size must still be looked up on cTrader.
+    pub fn needs_size(&self) -> Vec<i64> {
+        let mut ids: Vec<i64> = self
+            .balances
+            .keys()
+            .copied()
+            .filter(|id| !self.size.contains_key(id) && self.override_for(*id).is_none())
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    pub fn set_size(&mut self, account_id: i64, size: f64, source: AccountSizeSource) {
+        self.size.insert(account_id, (size, source));
+    }
+
+    pub fn balance(&self, account_id: i64) -> Option<f64> {
+        self.balances.get(&account_id).copied()
+    }
+
+    fn override_for(&self, account_id: i64) -> Option<f64> {
+        self.basis.get(self.logins.get(&account_id)?)?.size_override
+    }
+
+    fn risk(&self, account_id: i64, balance: f64, equity: f64) -> Option<RiskStatus> {
+        let login = self.logins.get(&account_id)?;
+        let basis = self.basis.get(login).copied().unwrap_or(Basis { limits: FollowerSettings::new(*login).risk_limits(), size_override: None });
+        let (_, day_start_balance) = *self.day_start.get(&account_id)?;
+        let (account_size, source) = match basis.size_override {
+            Some(size) => (size, AccountSizeSource::Settings),
+            None => *self.size.get(&account_id)?,
+        };
+        let mut status = risk::evaluate(risk::RiskInputs { balance, equity, day_start_balance, account_size }, basis.limits);
+        status.account_size_source = source;
+        Some(status)
     }
 
     /// Applies a pushed event: balance updates, deals (balance re-read on the
@@ -96,7 +192,8 @@ impl Tracker {
             .filter_map(|(id, &balance)| {
                 let login = *self.logins.get(id)?;
                 let u = unrealized.get(id).copied().unwrap_or_default();
-                Some(AccountLive { login, balance, equity: balance + u.pnl, open_positions: u.positions })
+                let equity = balance + u.pnl;
+                Some(AccountLive { login, balance, equity, open_positions: u.positions, risk: self.risk(*id, balance, equity) })
             })
             .collect();
         out.sort_by_key(|a| a.login);
@@ -106,10 +203,11 @@ impl Tracker {
 
 /// Runs until aborted: connects, polls, reconnects after errors. While signed
 /// out it just waits and retries.
-pub async fn run(data_dir: &Path, sink: Arc<dyn Sink>) {
+pub async fn run(data_dir: &Path, sink: Arc<dyn Sink>, hub: Hub) {
     loop {
         // Errors are expected while signed out or offline; just try again shortly.
-        let _ = watch(data_dir, &sink).await;
+        let _ = watch(data_dir, &sink, &hub).await;
+        *hub.write().unwrap() = None;
         tokio::time::sleep(RETRY).await;
     }
 }
@@ -120,7 +218,7 @@ struct Connection {
     accounts: Vec<i64>,
 }
 
-async fn watch(data_dir: &Path, sink: &Arc<dyn Sink>) -> Result<(), String> {
+async fn watch(data_dir: &Path, sink: &Arc<dyn Sink>, hub: &Hub) -> Result<(), String> {
     let creds = AppCredentials::load(data_dir).map_err(|e| e.to_string())?;
     let token = session::valid_token(data_dir, &creds).await.map_err(|e| e.to_string())?;
     let accounts = session::list_accounts(&creds, &token).await.map_err(|e| e.to_string())?;
@@ -145,14 +243,18 @@ async fn watch(data_dir: &Path, sink: &Arc<dyn Sink>) -> Result<(), String> {
         }
         conns.push(Connection { client, events, accounts: authorized });
     }
-    let result = poll(&mut conns, Tracker::new(known), sink).await;
+    *hub.write().unwrap() = Some(ReadClients {
+        clients: conns.iter().flat_map(|c| c.accounts.iter().map(|&id| (id, c.client.clone()))).collect(),
+        ids: known.iter().map(|&(id, login)| (login, id)).collect(),
+    });
+    let result = poll(data_dir, &mut conns, Tracker::new(known), sink).await;
     for c in &conns {
         c.client.close();
     }
     result.map_err(|r| r.0)
 }
 
-async fn poll(conns: &mut [Connection], mut tracker: Tracker, sink: &Arc<dyn Sink>) -> Result<(), Reconnect> {
+async fn poll(data_dir: &Path, conns: &mut [Connection], mut tracker: Tracker, sink: &Arc<dyn Sink>) -> Result<(), Reconnect> {
     let mut ticks: u32 = 0;
     let mut last: Vec<AccountLive> = Vec::new();
     loop {
@@ -163,6 +265,8 @@ async fn poll(conns: &mut [Connection], mut tracker: Tracker, sink: &Arc<dyn Sin
         }
         if ticks.is_multiple_of(BALANCE_EVERY) {
             tracker.mark_all_stale();
+            // Picks up changed limits or account sizes within a minute.
+            tracker.set_settings(CopierSettings::load_optional(data_dir).ok().flatten().as_ref());
         }
         let stale = tracker.stale();
         let mut unrealized = HashMap::new();
@@ -175,6 +279,7 @@ async fn poll(conns: &mut [Connection], mut tracker: Tracker, sink: &Arc<dyn Sin
                 unrealized.insert(id, c.client.unrealized(id).await.map_err(|e| Reconnect(e.to_string()))?);
             }
         }
+        update_basis(conns, &mut tracker).await;
         let live = tracker.live(&unrealized);
         if live != last {
             sink.accounts(&live);
@@ -182,6 +287,29 @@ async fn poll(conns: &mut [Connection], mut tracker: Tracker, sink: &Arc<dyn Sin
         }
         ticks = ticks.wrapping_add(1);
         tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Reads what the FTMO limits need and isn't known yet: today's starting
+/// balance (again after midnight Prague time) and each account's first
+/// deposit. History requests are slow and rate-limited, so a failure is just
+/// retried on the next poll.
+async fn update_basis(conns: &[Connection], tracker: &mut Tracker) {
+    let day_ms = risk::prague_day_start_ms(copier_core::auth::unix_now() * 1000);
+    let client_for = |id: i64| conns.iter().find(|c| c.accounts.contains(&id)).map(|c| c.client.clone());
+    for id in tracker.needs_day_start(day_ms) {
+        let (Some(client), Some(balance)) = (client_for(id), tracker.balance(id)) else { continue };
+        if let Ok(start) = client.balance_since(id, day_ms, balance).await {
+            tracker.set_day_start(id, day_ms, start);
+        }
+    }
+    for id in tracker.needs_size() {
+        let (Some(client), Some(balance)) = (client_for(id), tracker.balance(id)) else { continue };
+        match client.initial_balance(id).await {
+            Ok(Some(initial)) if initial > 0.0 => tracker.set_size(id, initial, AccountSizeSource::InitialDeposit),
+            Ok(_) => tracker.set_size(id, balance, AccountSizeSource::StartingBalance),
+            Err(_) => {}
+        }
     }
 }
 
@@ -202,10 +330,47 @@ mod tests {
         assert_eq!(
             t.live(&pnl),
             vec![
-                AccountLive { login: 5_100_001, balance: 10_000.0, equity: 9_987.5, open_positions: 2 },
-                AccountLive { login: 5_100_002, balance: 100_000.0, equity: 100_000.0, open_positions: 1 },
+                AccountLive { login: 5_100_001, balance: 10_000.0, equity: 9_987.5, open_positions: 2, risk: None },
+                AccountLive { login: 5_100_002, balance: 100_000.0, equity: 100_000.0, open_positions: 1, risk: None },
             ]
         );
+    }
+
+    #[test]
+    fn ftmo_limits_for_every_account_once_the_basis_is_known() {
+        // Master 10k (no settings: FTMO defaults), follower 100k with a 3% daily limit.
+        let mut t = Tracker::new([(10, 5_100_001), (20, 5_100_002)]);
+        let mut follower = FollowerSettings::new(5_100_002);
+        follower.daily_loss_limit_pct = Some(3.0);
+        t.set_settings(Some(&CopierSettings { master: 5_100_001, followers: vec![follower], names: Default::default() }));
+        t.set_balance(10, 10_052.41);
+        t.set_balance(20, 96_401.0);
+        assert!(t.live(&HashMap::new()).iter().all(|a| a.risk.is_none()), "not before the basis is read");
+
+        let day = 1_000;
+        assert_eq!(t.needs_day_start(day), vec![10, 20]);
+        assert_eq!(t.needs_size(), vec![10, 20]);
+        t.set_day_start(10, day, 10_391.5);
+        t.set_day_start(20, day, 100_000.0);
+        t.set_size(10, 10_000.0, AccountSizeSource::InitialDeposit);
+        t.set_size(20, 100_000.0, AccountSizeSource::InitialDeposit);
+        assert!(t.needs_day_start(day).is_empty() && t.needs_size().is_empty());
+        assert_eq!(t.needs_day_start(day + 86_400_000), vec![10, 20], "read again after midnight");
+
+        let live = t.live(&HashMap::from([(10, Unrealized { pnl: 17.12, positions: 1 })]));
+        let master = live[0].risk.as_ref().unwrap();
+        assert_eq!((master.day_start_balance, master.daily_floor, master.max_floor), (10_391.5, Some(9_891.5), Some(9_000.0)));
+        assert!((master.equity - 10_069.53).abs() < 1e-9);
+        let f = live[1].risk.as_ref().unwrap();
+        assert_eq!((f.daily_floor, f.max_floor, f.account_size_source), (Some(97_000.0), Some(90_000.0), AccountSizeSource::InitialDeposit));
+        assert!(f.blocked.is_some(), "96,401 is below the 3% daily floor (97,000)");
+
+        // An account size set in the settings wins and needs no lookup.
+        let mut sized = FollowerSettings::new(5_100_002);
+        sized.account_size = Some(200_000.0);
+        t.set_settings(Some(&CopierSettings { master: 5_100_001, followers: vec![sized], names: Default::default() }));
+        let f = t.live(&HashMap::new())[1].risk.clone().unwrap();
+        assert_eq!((f.account_size, f.account_size_source, f.max_floor), (200_000.0, AccountSizeSource::Settings, Some(180_000.0)));
     }
 
     #[test]

@@ -388,7 +388,7 @@ fn stats<'a>(follower_login: i64, copies: impl Iterator<Item = &'a CopyRecord>, 
 }
 
 /// Nearest-rank percentile of sorted values.
-fn percentile(sorted: &[i64], p: usize) -> Option<i64> {
+pub(crate) fn percentile(sorted: &[i64], p: usize) -> Option<i64> {
     if sorted.is_empty() {
         return None;
     }

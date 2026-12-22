@@ -13,6 +13,7 @@ pub mod history;
 pub mod messages;
 pub mod proto;
 pub mod session;
+pub mod trades;
 pub mod update;
 
 pub use api::AccountInfo;

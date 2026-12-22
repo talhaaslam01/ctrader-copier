@@ -10,9 +10,11 @@ use copier_core::auth::{self, TokenStore};
 use copier_core::config::{AppCredentials, ENV_CLIENT_ID, ENV_CLIENT_SECRET, ENV_REDIRECT_URI, Environment};
 use copier_core::engine::settings::CopierSettings;
 use copier_core::engine::{Engine, EngineEvent, EngineSetup, EngineSnapshot, FollowerAccount, Mode, runner};
-use copier_core::history::{History, HistoryQuery, HistoryReport};
+use copier_core::copy::SymbolSpec;
+use copier_core::history::{History, HistoryQuery};
+use copier_core::trades::{self, AccountTrades, ClosedTrade, Period, TradeHistory, TradeHistoryQuery};
 use copier_core::session::{self, Session};
-use copier_core::{AccountInfo, api};
+use copier_core::{AccountInfo, Client, api};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -177,7 +179,13 @@ pub struct CopierService {
     monitor: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     /// Trade history database, opened on first use.
     history: Arc<Mutex<Option<History>>>,
+    /// The account monitor's connection, shared for read-only requests.
+    hub: crate::monitor::Hub,
+    /// Symbol name and spec per (account, symbol), for the trade history.
+    symbols: Arc<Mutex<SymbolCache>>,
 }
+
+type SymbolCache = HashMap<(i64, i64), (String, Option<SymbolSpec>)>;
 
 type Res<T> = Result<T, String>;
 
@@ -214,7 +222,15 @@ impl CopierService {
             commands: None,
             sign_in: None,
         };
-        Self { data_dir, sink, state: Arc::new(Mutex::new(state)), monitor: Arc::default(), history: Arc::default() }
+        Self {
+            data_dir,
+            sink,
+            state: Arc::new(Mutex::new(state)),
+            monitor: Arc::default(),
+            history: Arc::default(),
+            hub: Arc::default(),
+            symbols: Arc::default(),
+        }
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -331,7 +347,8 @@ impl CopierService {
             return;
         }
         let (data_dir, sink) = (self.data_dir.clone(), self.sink.clone());
-        *slot = Some(tokio::spawn(async move { crate::monitor::run(&data_dir, sink).await }));
+        let hub = self.hub.clone();
+        *slot = Some(tokio::spawn(async move { crate::monitor::run(&data_dir, sink, hub).await }));
     }
 
     pub fn stop_account_monitor(&self) {
@@ -375,12 +392,91 @@ impl CopierService {
     }
 
     /// Copies, missed copies and stats for the History page.
-    pub fn history(&self, query: HistoryQuery) -> Res<HistoryReport> {
-        let mut slot = self.history.lock().unwrap();
-        if slot.is_none() {
-            *slot = Some(History::open(&self.data_dir).map_err(err)?);
+    /// Closed trades and realized P/L from cTrader's deal history for the
+    /// master and followers, with the copier's records (copy links, slippage,
+    /// latency, missed copies) from history.db.
+    pub async fn trade_history(&self, query: TradeHistoryQuery) -> Res<TradeHistory> {
+        let settings = self.settings()?.ok_or("set up the master and followers first")?;
+        let mut scope: Vec<(i64, bool)> = std::iter::once((settings.master, false)).chain(settings.followers.iter().map(|f| (f.login, true))).collect();
+        if let Some(login) = query.account {
+            scope.retain(|(l, _)| *l == login);
         }
-        slot.as_ref().unwrap().query(&query).map_err(err)
+        let now = now_ms();
+        let since = match query.period {
+            Period::Today => copier_core::engine::risk::prague_day_start_ms(now),
+            Period::Week => now - 7 * 86_400_000,
+        };
+        let read = self.read_clients().await?;
+        let mut accounts = Vec::new();
+        for (login, is_follower) in scope {
+            let Some((id, client)) = read.ids.get(&login).and_then(|id| Some((*id, read.clients.get(id)?.clone()))) else { continue };
+            let deals = client.deals(id, since, now + 60_000).await.map_err(err)?;
+            let closed = trades::closed_trades(id, &deals);
+            let trades = self.resolve_symbols(&client, id, closed).await;
+            accounts.push(AccountTrades { login, is_follower, trades });
+        }
+        let records = self.with_history(|h| {
+            let live = h.query(&HistoryQuery { mode: Mode::Live, follower: None, since_ms: Some(since) })?;
+            let dry = h.query(&HistoryQuery { mode: Mode::DryRun, follower: None, since_ms: Some(since) })?;
+            Ok((live.copies, live.skips.into_iter().chain(dry.skips).collect::<Vec<_>>()))
+        });
+        let (mut copies, mut skips) = records.unwrap_or_default();
+        if let Some(login) = query.account
+            && settings.followers.iter().any(|f| f.login == login)
+        {
+            copies.retain(|c| c.follower_login == login);
+            skips.retain(|s| s.follower_login == login);
+        }
+        Ok(trades::build(since, accounts, &copies, skips))
+    }
+
+    /// The monitor's connection; waits for it briefly if it is still connecting.
+    async fn read_clients(&self) -> Res<crate::monitor::ReadClients> {
+        self.ensure_account_monitor();
+        for _ in 0..40 {
+            if let Some(r) = self.hub.read().unwrap().clone() {
+                return Ok(r);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        Err("still connecting to cTrader; try again in a moment".into())
+    }
+
+    /// Symbol names and lots for closed trades (looked up once per symbol).
+    async fn resolve_symbols(&self, client: &Client, account_id: i64, trades: Vec<ClosedTrade>) -> Vec<(ClosedTrade, String, f64)> {
+        let missing: Vec<i64> = {
+            let cache = self.symbols.lock().unwrap();
+            let mut ids: Vec<i64> = trades.iter().map(|t| t.symbol_id).filter(|s| !cache.contains_key(&(account_id, *s))).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            ids
+        };
+        if !missing.is_empty() {
+            let names: HashMap<i64, String> = client
+                .symbol_list(account_id)
+                .await
+                .map(|l| l.into_iter().filter_map(|s| Some((s.symbol_id, s.symbol_name?))).collect())
+                .unwrap_or_default();
+            let specs: HashMap<i64, SymbolSpec> = client
+                .symbols_by_id(account_id, missing.clone())
+                .await
+                .map(|l| l.iter().filter_map(SymbolSpec::from_proto).map(|s| (s.symbol_id, s)).collect())
+                .unwrap_or_default();
+            let mut cache = self.symbols.lock().unwrap();
+            for id in missing {
+                let name = names.get(&id).cloned().unwrap_or_else(|| format!("symbol #{id}"));
+                cache.insert((account_id, id), (name, specs.get(&id).cloned()));
+            }
+        }
+        let cache = self.symbols.lock().unwrap();
+        trades
+            .into_iter()
+            .map(|t| {
+                let (name, spec) = cache.get(&(account_id, t.symbol_id)).cloned().unwrap_or_else(|| (format!("symbol #{}", t.symbol_id), None));
+                let lots = spec.as_ref().map_or(0.0, |s| s.volume_to_lots(t.volume));
+                (t, name, lots)
+            })
+            .collect()
     }
 
     // ---- accounts & settings --------------------------------------------
@@ -730,11 +826,10 @@ mod tests {
     }
 
     #[test]
-    fn history_is_stored_in_the_data_folder_and_queried() {
+    fn history_is_stored_in_the_data_folder() {
         use copier_core::engine::HistoryEvent;
         let (svc, rec, dir) = service();
         let q = HistoryQuery { mode: Mode::Live, follower: None, since_ms: None };
-        assert!(svc.history(q.clone()).unwrap().copies.is_empty());
         let skipped = HistoryEvent::CopySkipped {
             mode: Mode::Live,
             follower_login: 5_100_002,
@@ -744,7 +839,7 @@ mod tests {
             time_ms: 1_000,
         };
         assert!(svc.with_history(|h| h.record(&skipped)).is_some());
-        let report = svc.history(q).unwrap();
+        let report = svc.with_history(|h| h.query(&q)).unwrap();
         assert_eq!((report.skips.len(), report.total.missed), (1, 1));
         assert!(dir.path().join(copier_core::history::FILE).exists());
         assert!(rec.activity.lock().unwrap().is_empty(), "history records stay out of the activity log");

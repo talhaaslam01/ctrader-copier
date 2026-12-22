@@ -161,6 +161,32 @@ impl Client {
         Ok(balance_before_first(&events).unwrap_or(current_balance))
     }
 
+    /// All deals executed in `[from_ms, to_ms]`, newest first; pages through
+    /// the server's chunks when it reports more.
+    pub async fn deals(&self, account_id: i64, from_ms: i64, to_ms: i64) -> Result<Vec<proto::ProtoOaDeal>> {
+        let mut out: Vec<proto::ProtoOaDeal> = Vec::new();
+        let mut to = to_ms;
+        loop {
+            let res: proto::ProtoOaDealListRes = self
+                .request(proto::ProtoOaDealListReq { ctid_trader_account_id: account_id, from_timestamp: Some(from_ms), to_timestamp: Some(to), max_rows: Some(1000), ..Default::default() })
+                .await?;
+            let oldest = res.deal.iter().map(|d| d.execution_timestamp).min();
+            for d in res.deal {
+                if !out.iter().any(|o| o.deal_id == d.deal_id) {
+                    out.push(d);
+                }
+            }
+            match oldest {
+                // The next chunk ends where this one started (deals at that
+                // millisecond come again and are skipped above).
+                Some(t) if res.has_more && t < to => to = t,
+                _ => break,
+            }
+        }
+        out.sort_by_key(|d| std::cmp::Reverse(d.execution_timestamp));
+        Ok(out)
+    }
+
     /// Deposits, withdrawals and other balance operations in `[from_ms, to_ms)`
     /// (asked for one week at a time, the protocol's limit).
     pub async fn cash_flows(&self, account_id: i64, from_ms: i64, to_ms: i64) -> Result<Vec<proto::ProtoOaDepositWithdraw>> {

@@ -1,176 +1,33 @@
 import { BarChart } from '@mantine/charts';
 import { Alert, Badge, Card, EmptyState, Group, ScrollArea, SegmentedControl, Select, SimpleGrid, Stack, Table, Tabs, Text, Title } from '@mantine/core';
-import { IconArrowDownRight, IconArrowUpRight, IconArrowsDiff, IconCash, IconCircleOff, IconClock, IconCopy, IconHistory, IconTrophy } from '@tabler/icons-react';
+import { IconArrowDownRight, IconArrowUpRight, IconArrowsDiff, IconCash, IconCircleOff, IconClock, IconHistory, IconListNumbers, IconTrophy } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { errorMessage } from '../api/backend';
-import type { CopyRecord, HistoryReport, HistoryStats, Mode, SkipRecord } from '../api/types';
+import type { AccountHistory, HistoryPeriod, LatencyPoint, SkipRecord, TradeHistory, TradeRow } from '../api/types';
 import { PageHeader } from '../components/PageHeader';
 import { StatCard } from '../components/StatCard';
 import { AccountName, useAccountNames } from '../lib/accounts';
 import { formatLots, formatMoney, formatPrice } from '../lib/format';
 import { useCopier } from '../state/CopierContext';
 
-type Period = 'today' | '7d' | '30d' | 'all';
-const DAY = 86_400_000;
-
 /** The filters chosen on this page, kept while the app is open. */
-let remembered: { mode: Mode; follower: string; period: Period } | null = null;
-
-function sinceMs(period: Period, now = Date.now()): number | null {
-  switch (period) {
-    case 'today': {
-      const d = new Date(now);
-      d.setHours(0, 0, 0, 0);
-      return d.getTime();
-    }
-    case '7d':
-      return now - 7 * DAY;
-    case '30d':
-      return now - 30 * DAY;
-    case 'all':
-      return null;
-  }
-}
+let remembered: { account: string; period: HistoryPeriod } | null = null;
 
 function formatDateTime(ms: number): string {
   return new Date(ms).toLocaleString(undefined, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
-function signedMoney(v: number): string {
-  return `${v > 0 ? '+' : ''}${formatMoney(v)}`;
-}
-
+const signedMoney = (v: number) => `${v > 0.004 ? '+' : ''}${formatMoney(Math.abs(v) < 0.005 ? 0 : v)}`;
 const pnlColor = (v: number | null | undefined) => (v == null || Math.abs(v) < 0.005 ? undefined : v > 0 ? 'green' : 'red');
 const pips = (v: number | null | undefined) => (v == null ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(1)} pips`);
 const ms = (v: number | null | undefined) => (v == null ? '—' : `${v} ms`);
+const winRate = (a: AccountHistory) => (a.wins + a.losses ? `${Math.round((a.wins / (a.wins + a.losses)) * 100)}%` : '—');
 
 const th = (label: string) => (
   <Table.Th>
     <Text className="eyebrow">{label}</Text>
   </Table.Th>
 );
-
-function Side({ side }: { side: CopyRecord['side'] }) {
-  const buy = side === 'Buy';
-  return (
-    <Group gap={2} c={buy ? 'green' : 'red'} wrap="nowrap">
-      {buy ? <IconArrowUpRight size={15} stroke={2} /> : <IconArrowDownRight size={15} stroke={2} />}
-      <Text size="sm" fw={600} c="inherit">
-        {side}
-      </Text>
-    </Group>
-  );
-}
-
-function Result({ c }: { c: CopyRecord }) {
-  if (c.closedMs == null) {
-    const partly = c.closedLots > 0 ? `${formatLots(c.closedLots)} of ${formatLots(c.lots)} closed` : null;
-    return (
-      <Stack gap={0}>
-        <Badge color="brand" variant="light" size="sm">
-          Open
-        </Badge>
-        {partly && (
-          <Text size="xs" c="dimmed">
-            {partly}
-            {c.pnl != null && ` · ${signedMoney(c.pnl)}`}
-          </Text>
-        )}
-      </Stack>
-    );
-  }
-  if (c.pnl != null) {
-    return (
-      <Text size="sm" fw={600} className="tabular" c={pnlColor(c.pnl)}>
-        {signedMoney(c.pnl)}
-      </Text>
-    );
-  }
-  return (
-    <Text size="sm" c="dimmed">
-      {c.note ? c.note.charAt(0).toUpperCase() + c.note.slice(1) : c.mode === 'dryRun' ? 'Closed (simulated)' : 'Closed'}
-    </Text>
-  );
-}
-
-function StatCards({ s, mode }: { s: HistoryStats; mode: Mode }) {
-  const decided = s.wins + s.losses;
-  const live = mode === 'live';
-  return (
-    <SimpleGrid cols={{ base: 2, md: 3 }} spacing="md">
-      <StatCard
-        label="Net P/L"
-        icon={<IconCash size={18} />}
-        value={
-          <Text span inherit c={pnlColor(s.netPnl)} data-testid="stat-net-pnl">
-            {s.netPnl == null ? '—' : signedMoney(s.netPnl)}
-          </Text>
-        }
-        hint={live ? 'Realized, after commission and swap' : 'Not known in dry run'}
-      />
-      <StatCard
-        label="Win rate"
-        icon={<IconTrophy size={18} />}
-        value={decided ? `${Math.round((s.wins / decided) * 100)}%` : '—'}
-        hint={`${s.wins} won · ${s.losses} lost`}
-      />
-      <StatCard label="Copies" icon={<IconCopy size={18} />} value={s.copies} hint={`${s.closed} closed · ${s.open} open`} />
-      <StatCard
-        label="Slippage"
-        icon={<IconArrowsDiff size={18} />}
-        value={s.avgSlippagePips == null ? '—' : pips(Math.round(s.avgSlippagePips * 10) / 10)}
-        hint={s.maxSlippagePips == null ? (live ? 'Average vs the master’s fill' : 'Measured when copying live') : `Average · worst ${pips(s.maxSlippagePips)}`}
-      />
-      <StatCard
-        label="Copy latency"
-        icon={<IconClock size={18} />}
-        value={ms(s.latencyMedianMs)}
-        hint={s.latencyP95Ms == null ? (live ? 'Master fill → follower fill' : 'Measured when copying live') : `Median · 95% within ${s.latencyP95Ms} ms`}
-      />
-      <StatCard label="Missed copies" icon={<IconCircleOff size={18} />} value={s.missed} hint="Master trades not copied" />
-    </SimpleGrid>
-  );
-}
-
-function ByFollower({ stats }: { stats: HistoryStats[] }) {
-  return (
-    <Card padding={0}>
-      <Title order={4} p="md" pb="sm">
-        By follower
-      </Title>
-      <Table verticalSpacing={10} style={{ borderTop: '1px solid var(--mantine-color-default-border)' }}>
-        <Table.Thead>
-          <Table.Tr>
-            {th('Follower')}
-            {th('Copies')}
-            {th('Net P/L')}
-            {th('Won / lost')}
-            {th('Avg slippage')}
-            {th('Latency (median / 95%)')}
-            {th('Missed')}
-          </Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
-          {stats.map((s) => (
-            <Table.Tr key={s.followerLogin} data-testid={`history-follower-${s.followerLogin}`}>
-              <Table.Td pl="md">
-                <AccountName login={s.followerLogin} />
-              </Table.Td>
-              <Cell>{s.copies}</Cell>
-              <Cell c={pnlColor(s.netPnl)}>{s.netPnl == null ? '—' : signedMoney(s.netPnl)}</Cell>
-              <Cell>
-                {s.wins} / {s.losses}
-              </Cell>
-              <Cell>{s.avgSlippagePips == null ? '—' : pips(Math.round(s.avgSlippagePips * 10) / 10)}</Cell>
-              <Cell>{s.latencyMedianMs == null ? '—' : `${s.latencyMedianMs} / ${s.latencyP95Ms} ms`}</Cell>
-              <Cell>{s.missed}</Cell>
-            </Table.Tr>
-          ))}
-        </Table.Tbody>
-      </Table>
-    </Card>
-  );
-}
 
 function Cell({ children, c }: { children: ReactNode; c?: string }) {
   return (
@@ -182,24 +39,116 @@ function Cell({ children, c }: { children: ReactNode; c?: string }) {
   );
 }
 
-/** Latency of the most recent live copies, oldest left. */
-function LatencyChart({ copies, median }: { copies: CopyRecord[]; median: number | null }) {
-  const data = copies
-    .filter((c) => c.latencyMs != null)
-    .slice(0, 60)
-    .reverse()
-    .map((c) => ({ time: formatDateTime(c.openedMs), latency: c.latencyMs!, symbol: c.symbol }));
+function Side({ side }: { side: TradeRow['side'] }) {
+  const buy = side === 'Buy';
+  return (
+    <Group gap={2} c={buy ? 'green' : 'red'} wrap="nowrap">
+      {buy ? <IconArrowUpRight size={15} stroke={2} /> : <IconArrowDownRight size={15} stroke={2} />}
+      <Text size="sm" fw={600} c="inherit">
+        {side}
+      </Text>
+    </Group>
+  );
+}
+
+function StatCards({ a }: { a: AccountHistory }) {
+  const c = a.copy;
+  return (
+    <SimpleGrid cols={{ base: 2, md: 3 }} spacing="md">
+      <StatCard
+        label="Net P/L"
+        icon={<IconCash size={18} />}
+        value={
+          <Text span inherit c={pnlColor(a.netPnl)} data-testid="stat-net-pnl">
+            {signedMoney(a.netPnl)}
+          </Text>
+        }
+        hint={`From cTrader · costs ${formatMoney(a.costs)}`}
+      />
+      <StatCard label="Win rate" icon={<IconTrophy size={18} />} value={winRate(a)} hint={`${a.wins} won · ${a.losses} lost`} />
+      <StatCard label="Closed trades" icon={<IconListNumbers size={18} />} value={a.trades} hint={c ? `${c.copies} copied by the copier` : 'On the master'} />
+      {c && (
+        <>
+          <StatCard
+            label="Slippage"
+            icon={<IconArrowsDiff size={18} />}
+            value={c.avgSlippagePips == null ? '—' : pips(Math.round(c.avgSlippagePips * 10) / 10)}
+            hint={c.maxSlippagePips == null ? 'Measured on live copies' : `Average · worst ${pips(c.maxSlippagePips)}`}
+          />
+          <StatCard
+            label="Copy latency"
+            icon={<IconClock size={18} />}
+            value={ms(c.latencyMedianMs)}
+            hint={c.latencyP95Ms == null ? 'Master fill → follower fill' : `Median · 95% within ${c.latencyP95Ms} ms`}
+          />
+          <StatCard label="Missed copies" icon={<IconCircleOff size={18} />} value={c.missed} hint="Master trades not copied live" />
+        </>
+      )}
+    </SimpleGrid>
+  );
+}
+
+function ByAccount({ accounts, master }: { accounts: AccountHistory[]; master: number | undefined }) {
+  return (
+    <Card padding={0}>
+      <Title order={4} p="md" pb="sm">
+        By account
+      </Title>
+      <Table verticalSpacing={10} style={{ borderTop: '1px solid var(--mantine-color-default-border)' }}>
+        <Table.Thead>
+          <Table.Tr>
+            {th('Account')}
+            {th('Trades')}
+            {th('Won / lost')}
+            {th('Net P/L')}
+            {th('Copies')}
+            {th('Slippage')}
+            {th('Latency')}
+            {th('Missed')}
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {accounts.map((a) => (
+            <Table.Tr key={a.login} data-testid={`history-account-${a.login}`}>
+              <Table.Td pl="md">
+                <Group gap="xs" wrap="nowrap">
+                  <Badge size="sm" color={a.login === master ? 'brand' : 'gray'} style={{ flexShrink: 0 }}>
+                    {a.login === master ? 'Master' : 'Follower'}
+                  </Badge>
+                  <AccountName login={a.login} />
+                </Group>
+              </Table.Td>
+              <Cell>{a.trades}</Cell>
+              <Cell>
+                {a.wins} / {a.losses}
+              </Cell>
+              <Cell c={pnlColor(a.netPnl)}>{signedMoney(a.netPnl)}</Cell>
+              <Cell>{a.copy ? a.copy.copies : '—'}</Cell>
+              <Cell>{a.copy?.avgSlippagePips == null ? '—' : pips(Math.round(a.copy.avgSlippagePips * 10) / 10)}</Cell>
+              <Cell>{a.copy?.latencyMedianMs == null ? '—' : `${a.copy.latencyMedianMs} ms · 95% ≤ ${a.copy.latencyP95Ms}`}</Cell>
+              <Cell>{a.copy ? a.copy.missed : '—'}</Cell>
+            </Table.Tr>
+          ))}
+        </Table.Tbody>
+      </Table>
+    </Card>
+  );
+}
+
+/** Latency of the copies in the period, oldest left. */
+function LatencyChart({ points }: { points: LatencyPoint[] }) {
+  const data = points.slice(-60).map((p) => ({ time: formatDateTime(p.timeMs), latency: p.latencyMs }));
   if (data.length < 2) return null;
+  const sorted = data.map((d) => d.latency).sort((a, b) => a - b);
+  const median = sorted[Math.ceil(sorted.length / 2) - 1];
   return (
     <Card data-testid="latency-chart">
-      <Group justify="space-between" mb="sm">
-        <Stack gap={0}>
-          <Title order={4}>Copy latency</Title>
-          <Text size="sm" c="dimmed">
-            Master fill → follower fill, last {data.length} copies{median != null && ` · median ${median} ms (line)`}
-          </Text>
-        </Stack>
-      </Group>
+      <Stack gap={0} mb="sm">
+        <Title order={4}>Copy latency</Title>
+        <Text size="sm" c="dimmed">
+          Master fill → follower fill, last {data.length} live copies · median {median} ms (line)
+        </Text>
+      </Stack>
       <BarChart
         h={200}
         data={data}
@@ -209,50 +158,65 @@ function LatencyChart({ copies, median }: { copies: CopyRecord[]; median: number
         tickLine="y"
         gridAxis="x"
         withXAxis={false}
-        referenceLines={median == null ? [] : [{ y: median, color: 'gray.6' }]}
+        referenceLines={[{ y: median, color: 'gray.6' }]}
       />
     </Card>
   );
 }
 
-function CopiesTable({ copies }: { copies: CopyRecord[] }) {
+function TradeNote({ t, isMaster }: { t: TradeRow; isMaster: boolean }) {
+  const text = isMaster
+    ? t.copies > 0
+      ? `copied to ${t.copies} follower${t.copies > 1 ? 's' : ''}`
+      : 'not copied'
+    : t.copyOf != null
+      ? `copy of master #${t.copyOf}`
+      : 'not a copy (opened on this account)';
   return (
-    <ScrollArea.Autosize mah={520}>
+    <Text size="xs" c="dimmed" className="tabular">
+      {text}
+    </Text>
+  );
+}
+
+function TradesTable({ trades, master }: { trades: TradeRow[]; master: number | undefined }) {
+  return (
+    <ScrollArea.Autosize mah={560}>
       <Table verticalSpacing={10} stickyHeader>
         <Table.Thead>
           <Table.Tr>
-            {th('Opened')}
-            {th('Follower')}
+            {th('Closed')}
+            {th('Account')}
             {th('Trade')}
-            {th('Fill')}
-            {th('Slippage')}
-            {th('Latency')}
-            {th('Result')}
+            {th('Open → close')}
+            {th('Costs')}
+            {th('Net P/L')}
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
-          {copies.map((c) => (
-            <Table.Tr key={c.id} data-testid={`copy-${c.id}`}>
-              <Cell>{formatDateTime(c.openedMs)}</Cell>
+          {trades.map((t, i) => (
+            <Table.Tr key={`${t.login}-${t.positionId}-${t.closedMs}-${i}`} data-testid={`trade-${t.login}-${t.positionId}`}>
+              <Cell>{formatDateTime(t.closedMs)}</Cell>
               <Table.Td>
-                <AccountName login={c.followerLogin} />
+                <AccountName login={t.login} />
               </Table.Td>
               <Table.Td>
                 <Group gap={8} wrap="nowrap">
-                  <Side side={c.side} />
+                  <Side side={t.side} />
                   <Text size="sm" className="tabular">
-                    {formatLots(c.lots)} {c.symbol}
+                    {formatLots(t.lots)} {t.symbol}
                   </Text>
                 </Group>
-                <Text size="xs" c="dimmed" className="tabular">
-                  copy of master #{c.masterPositionId}
-                </Text>
+                <TradeNote t={t} isMaster={t.login === master} />
               </Table.Td>
-              <Cell>{formatPrice(c.fillPrice)}</Cell>
-              <Cell>{pips(c.slippagePips)}</Cell>
-              <Cell>{ms(c.latencyMs)}</Cell>
+              <Cell>
+                {formatPrice(t.openPrice)} → {formatPrice(t.closePrice)}
+              </Cell>
+              <Cell c={Math.abs(t.costs) >= 0.005 ? undefined : 'dimmed'}>{formatMoney(t.costs)}</Cell>
               <Table.Td>
-                <Result c={c} />
+                <Text size="sm" fw={600} className="tabular" c={pnlColor(t.netPnl)}>
+                  {signedMoney(t.netPnl)}
+                </Text>
               </Table.Td>
             </Table.Tr>
           ))}
@@ -276,7 +240,7 @@ function SkipsTable({ skips }: { skips: SkipRecord[] }) {
         </Table.Thead>
         <Table.Tbody>
           {skips.map((s) => (
-            <Table.Tr key={s.id} data-testid={`skip-${s.id}`}>
+            <Table.Tr key={`${s.mode}-${s.id}`} data-testid={`skip-${s.id}`}>
               <Cell>{formatDateTime(s.timeMs)}</Cell>
               <Table.Td>
                 <AccountName login={s.followerLogin} />
@@ -286,7 +250,14 @@ function SkipsTable({ skips }: { skips: SkipRecord[] }) {
                 {s.symbol && ` ${s.symbol}`}
               </Cell>
               <Table.Td>
-                <Text size="sm">{s.reason.charAt(0).toUpperCase() + s.reason.slice(1)}</Text>
+                <Group gap="xs" wrap="nowrap">
+                  {s.mode === 'dryRun' && (
+                    <Badge color="amber" size="sm" variant="light">
+                      Dry run
+                    </Badge>
+                  )}
+                  <Text size="sm">{s.reason.charAt(0).toUpperCase() + s.reason.slice(1)}</Text>
+                </Group>
               </Table.Td>
             </Table.Tr>
           ))}
@@ -297,25 +268,25 @@ function SkipsTable({ skips }: { skips: SkipRecord[] }) {
 }
 
 export function History() {
-  const { backend, status, overview, activity } = useCopier();
+  const { backend, overview, activity } = useCopier();
   const names = useAccountNames();
-  // First visit: the mode the copier runs in; afterwards what was chosen here.
-  const [mode, setMode] = useState<Mode>(remembered?.mode ?? (status.state === 'running' && status.mode ? status.mode : 'live'));
-  const [follower, setFollower] = useState<string>(remembered?.follower ?? 'all');
-  const [period, setPeriod] = useState<Period>(remembered?.period ?? '30d');
-  useEffect(() => {
-    remembered = { mode, follower, period };
-  }, [mode, follower, period]);
-  const [report, setReport] = useState<HistoryReport | null>(null);
+  const settings = overview?.settings ?? null;
+  const [account, setAccount] = useState<string>(remembered?.account ?? 'all');
+  const [period, setPeriod] = useState<HistoryPeriod>(remembered?.period ?? 'week');
+  const [report, setReport] = useState<TradeHistory | null>(null);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    remembered = { account, period };
+  }, [account, period]);
 
   // Load at once when a filter changes, and again shortly after new activity
-  // (copies and closes are stored as they happen). A newer load wins.
+  // (closes reach cTrader's history right away). A newer load wins.
   const latest = useRef(0);
   const load = useCallback(() => {
+    if (!settings) return;
     const id = ++latest.current;
     backend
-      .history({ mode, follower: follower === 'all' ? null : Number(follower), sinceMs: sinceMs(period) })
+      .history({ account: account === 'all' ? null : Number(account), period })
       .then((r) => {
         if (id === latest.current) {
           setReport(r);
@@ -323,57 +294,50 @@ export function History() {
         }
       })
       .catch((e) => id === latest.current && setError(errorMessage(e)));
-  }, [backend, mode, follower, period]);
+  }, [backend, account, period, settings]);
   useEffect(load, [load]);
   const activityCount = activity.length;
   const seenActivity = useRef(activityCount);
   useEffect(() => {
     if (activityCount === seenActivity.current) return;
     seenActivity.current = activityCount;
-    const t = setTimeout(load, 800);
+    const t = setTimeout(load, 1500);
     return () => clearTimeout(t);
   }, [activityCount, load]);
 
-  const followerOptions = useMemo(() => {
-    const logins = new Set<number>(overview?.settings?.followers.map((f) => f.login) ?? []);
-    report?.followers.forEach((f) => logins.add(f.followerLogin));
-    return [{ value: 'all', label: 'All followers' }, ...[...logins].sort((a, b) => a - b).map((l) => ({ value: String(l), label: names.text(l) }))];
-  }, [overview, report, names]);
+  const accountOptions = useMemo(() => {
+    if (!settings) return [{ value: 'all', label: 'All accounts' }];
+    return [
+      { value: 'all', label: 'All accounts' },
+      { value: String(settings.master), label: `Master · ${names.text(settings.master)}` },
+      ...settings.followers.map((f) => ({ value: String(f.login), label: `Follower · ${names.text(f.login)}` })),
+    ];
+  }, [settings, names]);
 
-  const empty = report != null && report.copies.length === 0 && report.skips.length === 0;
+  const single = report && account !== 'all' ? report.accounts[0] : undefined;
+  const empty = report != null && report.trades.length === 0 && report.skips.length === 0;
 
   return (
     <>
-      <PageHeader
-        title="Trade history"
-        description="Every copy, its result, and the master trades that were not copied. Kept on this computer."
-        actions={
-          <SegmentedControl
-            value={mode}
-            onChange={(v) => setMode(v as Mode)}
-            data={[
-              { value: 'live', label: 'Live' },
-              { value: 'dryRun', label: 'Dry run' },
-            ]}
-            aria-label="Live or dry run"
-          />
-        }
-      />
+      <PageHeader title="Trade history" description="Closed trades and their P/L as cTrader reports them, with how the copier did. The day starts at midnight Prague time." />
       <Group mb="lg" gap="md" wrap="wrap">
-        <Select data={followerOptions} value={follower} onChange={(v) => setFollower(v ?? 'all')} allowDeselect={false} w={280} aria-label="Follower" />
+        <Select data={accountOptions} value={account} onChange={(v) => setAccount(v ?? 'all')} allowDeselect={false} w={320} aria-label="Account" />
         <SegmentedControl
           value={period}
-          onChange={(v) => setPeriod(v as Period)}
+          onChange={(v) => setPeriod(v as HistoryPeriod)}
           data={[
             { value: 'today', label: 'Today' },
-            { value: '7d', label: '7 days' },
-            { value: '30d', label: '30 days' },
-            { value: 'all', label: 'All' },
+            { value: 'week', label: '7 days' },
           ]}
           aria-label="Period"
         />
       </Group>
 
+      {!settings && (
+        <Alert color="gray" mb="lg">
+          Choose the master and followers under Copy settings to see their history.
+        </Alert>
+      )}
       {error && (
         <Alert color="red" mb="lg" title="Could not load the trade history">
           {error}
@@ -384,32 +348,27 @@ export function History() {
         <Card>
           <EmptyState
             icon={<IconHistory size={36} stroke={1.4} />}
-            title={mode === 'live' ? 'No live copies in this period' : 'No dry-run copies in this period'}
-            description={
-              mode === 'live'
-                ? 'Copies appear here once the copier copies live. Simulated copies are under Dry run.'
-                : 'Simulated copies appear here while the copier runs in dry run.'
-            }
+            title={period === 'today' ? 'No closed trades today' : 'No closed trades in the last 7 days'}
+            description="Trades appear here once they are closed (cTrader's deal history)."
           />
         </Card>
       ) : (
         report && (
           <Stack gap="lg">
-            <StatCards s={report.total} mode={mode} />
-            {follower === 'all' && report.followers.length > 1 && <ByFollower stats={report.followers} />}
-            {mode === 'live' && <LatencyChart copies={report.copies} median={report.total.latencyMedianMs} />}
+            {single ? <StatCards a={single} /> : <ByAccount accounts={report.accounts} master={settings?.master} />}
+            <LatencyChart points={report.latency} />
             <Card padding={0}>
-              <Tabs defaultValue="copies">
+              <Tabs defaultValue="trades">
                 <Tabs.List px="md" pt="xs">
-                  <Tabs.Tab value="copies">Copies ({report.total.copies})</Tabs.Tab>
-                  <Tabs.Tab value="missed">Missed copies ({report.total.missed})</Tabs.Tab>
+                  <Tabs.Tab value="trades">Closed trades ({report.trades.length})</Tabs.Tab>
+                  <Tabs.Tab value="missed">Missed copies ({report.skips.length})</Tabs.Tab>
                 </Tabs.List>
-                <Tabs.Panel value="copies">
-                  {report.copies.length ? (
-                    <CopiesTable copies={report.copies} />
+                <Tabs.Panel value="trades">
+                  {report.trades.length ? (
+                    <TradesTable trades={report.trades} master={settings?.master} />
                   ) : (
                     <Text c="dimmed" size="sm" p="lg">
-                      No copies in this period.
+                      No closed trades in this period.
                     </Text>
                   )}
                 </Tabs.Panel>

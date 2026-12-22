@@ -1,4 +1,4 @@
-import type { AccountLive, AccountSummary, ActivityEntry, CopierSettings, CopierStatus, CredentialsInfo, CredentialsInput, EngineSnapshot, HistoryQuery, HistoryReport, Overview, UpdateCheck } from './types';
+import type { AccountLive, AccountSummary, ActivityEntry, CopierSettings, CopierStatus, CredentialsInfo, CredentialsInput, EngineSnapshot, Overview, TradeHistory, TradeHistoryQuery, UpdateCheck } from './types';
 
 export interface BackendHandlers {
   activity?: (entry: ActivityEntry) => void;
@@ -35,8 +35,8 @@ export interface Backend {
   notify(title: string, body: string): Promise<void>;
   /** Whether closing the window keeps the copier running in the tray. */
   setCloseToTray(enabled: boolean): Promise<void>;
-  /** Copies, missed copies and stats from the trade history. */
-  history(query: HistoryQuery): Promise<HistoryReport>;
+  /** Closed trades and P/L from cTrader, with copy details. */
+  history(query: TradeHistoryQuery): Promise<TradeHistory>;
   /** Whether a tray icon is visible (false e.g. under WSLg, where closing the window quits). */
   trayAvailable(): Promise<boolean>;
   /** Start with Windows; `null` when not supported (e.g. in a browser). */

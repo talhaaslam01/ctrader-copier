@@ -11,6 +11,8 @@ test('every page renders without errors, in dark and light themes', async ({ pag
   await page.goto('/?stepMs=300');
   await expect(page.getByTestId('copier-state')).toHaveText('Stopped');
   await expect(page.getByText('5100001').first()).toBeVisible();
+  // Account cards (with live figures and limits) show while the copier is stopped.
+  await expect(page.getByTestId('today-5100001')).toBeVisible();
   await shot(page, '01-dashboard-stopped-dark');
 
   await page.getByRole('button', { name: 'Start dry run' }).click();
@@ -25,21 +27,23 @@ test('every page renders without errors, in dark and light themes', async ({ pag
   await shot(page, '03-positions-dark');
 
   await page.getByText('History', { exact: true }).first().click();
-  // Opens on the running mode (dry run); live copies carry slippage, latency and P/L.
-  await expect(page.getByRole('radio', { name: 'Dry run' })).toBeChecked();
-  await page.getByText('Live', { exact: true }).click();
-  await expect(page.getByTestId('history-follower-5100002')).toBeVisible();
+  // Every account's closed trades and P/L (cTrader), copies linked to master trades.
+  await expect(page.getByTestId('history-account-5100001')).toBeVisible();
+  await expect(page.getByTestId('history-account-5100002')).toBeVisible();
   await expect(page.getByTestId('latency-chart')).toBeVisible();
   await shot(page, '03b-history-dark');
-  // One follower: its own copies only, no per-follower table.
-  await page.getByRole('combobox', { name: 'Follower' }).click();
+  // One follower: its stats and trades only.
+  await page.getByRole('combobox', { name: 'Account' }).click();
   await page.getByRole('option', { name: /5100003/ }).click();
-  await expect(page.getByTestId('history-follower-5100002')).toHaveCount(0);
-  await expect(page.locator('[data-testid^="copy-"]').first()).toContainText('5100003');
-  await expect(page.locator('[data-testid^="copy-"]').filter({ hasText: 'Funded 100k' })).toHaveCount(0);
+  await expect(page.getByTestId('history-account-5100002')).toHaveCount(0);
+  await expect(page.getByTestId('stat-net-pnl')).toBeVisible();
+  await expect(page.locator('[data-testid^="trade-"]').first()).toContainText('5100003');
+  await expect(page.locator('[data-testid^="trade-5100002-"]')).toHaveCount(0);
   await page.getByRole('tab', { name: /Missed copies/ }).click();
   await expect(page.getByText(/max open positions/i)).toBeVisible();
   await shot(page, '03c-history-one-follower-missed-dark');
+  await page.getByRole('combobox', { name: 'Account' }).click();
+  await page.getByRole('option', { name: 'All accounts' }).click();
 
   await page.getByText('Activity', { exact: true }).first().click();
   await shot(page, '04-activity-dark');

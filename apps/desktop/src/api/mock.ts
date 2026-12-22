@@ -4,6 +4,7 @@
 import type { Backend, BackendHandlers } from './backend';
 import { queryHistory, sampleHistory } from './mockHistory';
 import type {
+  RiskStatus,
   AccountLive,
   AccountSummary,
   ActivityEntry,
@@ -42,6 +43,39 @@ const ACCOUNTS: AccountSummary[] = [
   { login: FOLLOWER_A, ctidTraderAccountId: 41000002, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 100000, equity: 98760.4, openPositions: 2, currency: 'USD', leverage: 100, error: null },
   { login: FOLLOWER_B, ctidTraderAccountId: 41000003, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 200000, equity: 191400, openPositions: 3, currency: 'USD', leverage: 100, error: null },
 ];
+
+/** Start of the FTMO day and account size of the sample accounts. */
+const BASIS: Record<number, { dayStart: number; size: number; source: RiskStatus['accountSizeSource'] }> = {
+  [MASTER]: { dayStart: 10_250, size: 10_000, source: 'initialDeposit' },
+  [FOLLOWER_A]: { dayStart: 100_000, size: 100_000, source: 'settings' },
+  [FOLLOWER_B]: { dayStart: 200_000, size: 200_000, source: 'settings' },
+};
+
+/** Same rules as risk.rs (5% daily, 10% max, 1% buffer). */
+export function mockRisk(balance: number, equity: number, b: { dayStart: number; size: number; source: RiskStatus['accountSizeSource'] }): RiskStatus {
+  const buffer = b.size / 100;
+  const dailyFloor = b.dayStart - b.size * 0.05;
+  const maxFloor = b.size * 0.9;
+  const used = (loss: number, allowance: number) => Math.min(Math.max(loss, 0) / allowance, 9.99) * 100;
+  const blocked =
+    equity <= maxFloor + buffer
+      ? `max loss guard: equity ${equity.toFixed(2)} is within 1% of the 10% max loss limit (floor ${maxFloor.toFixed(2)})`
+      : equity <= dailyFloor + buffer
+        ? `daily loss guard: equity ${equity.toFixed(2)} is within 1% of the 5% daily loss limit (floor ${dailyFloor.toFixed(2)})`
+        : null;
+  return {
+    balance,
+    equity,
+    dayStartBalance: b.dayStart,
+    accountSize: b.size,
+    accountSizeSource: b.source,
+    dailyFloor,
+    maxFloor,
+    dailyUsedPct: used(b.dayStart - equity, b.size * 0.05),
+    maxUsedPct: used(b.size - equity, b.size * 0.1),
+    blocked,
+  };
+}
 
 const SETTINGS: CopierSettings = {
   master: MASTER,
@@ -211,7 +245,10 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
   let sim: Sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: 1 };
   let stepIndex = 0;
   const listeners = new Set<BackendHandlers>();
-  const history = sampleHistory([FOLLOWER_A, FOLLOWER_B]);
+  const history = sampleHistory(MASTER, [
+    { login: FOLLOWER_A, multiplier: 1 },
+    { login: FOLLOWER_B, multiplier: 2 },
+  ]);
   const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
 
   const push = (event: EngineEvent, timeMs = Date.now()) => {
@@ -259,16 +296,18 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
     if (stepIndex % SCRIPT.length === 0) sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: sim.nextSimId };
     events.forEach((e) => push(e));
     publish(mode);
-    // Open positions make the equity drift, as the account monitor would show.
+    const live = liveNow();
+    listeners.forEach((l) => l.accounts?.(live));
+  };
+  /** What the account monitor reports: balances, equity, today's start and limits. */
+  const liveNow = (): AccountLive[] => {
+    // Open positions make the equity drift.
     const drift = sim.master.length ? Math.round(Math.sin(stepIndex) * 4200) / 100 : 0;
     const open = (login: number) => (login === MASTER ? sim.master.length : sim.followers.filter((f) => f.login === login).length);
-    const live = ACCOUNTS.map((a) => ({
-      login: a.login!,
-      balance: a.balance!,
-      equity: Math.round((a.equity! + drift) * 100) / 100,
-      openPositions: open(a.login!),
-    }));
-    listeners.forEach((l) => l.accounts?.(live));
+    return ACCOUNTS.map((a) => {
+      const equity = Math.round((a.equity! + drift) * 100) / 100;
+      return { login: a.login!, balance: a.balance!, equity, openPositions: open(a.login!), risk: mockRisk(a.balance!, equity, BASIS[a.login!]) };
+    });
   };
 
   if (seedActivity) {
@@ -421,6 +460,8 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
     },
     async subscribe(h) {
       listeners.add(h);
+      // The account monitor reports soon after the app starts, copier running or not.
+      setTimeout(() => listeners.has(h) && h.accounts?.(liveNow()), 50);
       return () => listeners.delete(h);
     },
   };

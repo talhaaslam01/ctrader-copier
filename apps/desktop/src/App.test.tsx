@@ -56,9 +56,8 @@ describe('App (mock backend)', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: /close all copies/i }));
     expect(await screen.findByTestId('paused-note')).toBeInTheDocument();
     expect((await backend.snapshot()).paused).toBe(true);
-    // Risk meters show while running.
-    expect(screen.getByTestId(`risk-${MOCK_LOGINS.followerB}`)).toHaveTextContent('Guard active');
-    expect(screen.getByTestId(`risk-basis-${MOCK_LOGINS.followerA}`)).toHaveTextContent('Account size 100,000.00 (first deposit) · day started at 100,000.00');
+    // The copier's loss guard shows on the follower's account card.
+    expect(screen.getByTestId(`account-${MOCK_LOGINS.followerB}`)).toHaveTextContent('Guard active');
     // The panic warning raised a desktop notification.
     await waitFor(() => expect(backend.sentNotifications.some((n) => n.body.startsWith('PANIC'))).toBe(true));
   });
@@ -123,33 +122,51 @@ describe('App (mock backend)', () => {
     const backend = createMockBackend({ autoplay: false });
     render(<App backend={backend} />);
     expect(await screen.findByText(String(MOCK_LOGINS.master))).toBeInTheDocument();
-    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10391.5, equity: 10379.25, openPositions: 1 }]);
+    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10391.5, equity: 10379.25, openPositions: 1, risk: null }]);
     expect(await screen.findByText(/Equity\s+10,379\.25/)).toBeInTheDocument();
     // Still open at exactly 0.00 floating P/L: the equity line stays.
-    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10391.5, equity: 10391.5, openPositions: 1 }]);
+    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10391.5, equity: 10391.5, openPositions: 1, risk: null }]);
     expect(await screen.findByText(/Equity\s+10,391\.50\s+\(0\.00\)/)).toBeInTheDocument();
     // Closed: the balance changes and the equity line goes away.
-    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10380.0, equity: 10380.0, openPositions: 0 }]);
+    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10380.0, equity: 10380.0, openPositions: 0, risk: null }]);
     expect(await screen.findByText(/10,380\.00/)).toBeInTheDocument();
     expect(screen.queryByText(/Equity\s+10,3/)).not.toBeInTheDocument();
   });
 
-  it('shows the trade history with stats, missed copies and filters', async () => {
+  it('shows every account with today\'s P/L and FTMO limits on the dashboard', async () => {
+    render(<App backend={createMockBackend({ autoplay: false })} />);
+    // The master too, not only followers, and while the copier is stopped.
+    const master = await screen.findByTestId(`account-${MOCK_LOGINS.master}`);
+    await waitFor(() => expect(within(master).getByTestId(`today-${MOCK_LOGINS.master}`)).toHaveTextContent('Today+141.50'));
+    expect(within(master).getByText('Within limits')).toBeInTheDocument();
+    expect(within(master).getByTestId(`risk-basis-${MOCK_LOGINS.master}`)).toHaveTextContent('Account size 10,000.00 (first deposit) · day started at 10,250.00');
+    expect(within(master).getByText('Limit at 9,750.00')).toBeInTheDocument();
+    expect(within(master).getByText('Limit at 9,000.00')).toBeInTheDocument();
+    // A follower close to its daily limit is flagged even with the copier stopped.
+    expect(within(screen.getByTestId(`account-${MOCK_LOGINS.followerB}`)).getByText('Near a limit')).toBeInTheDocument();
+    expect(screen.getByTestId(`risk-basis-${MOCK_LOGINS.followerA}`)).toHaveTextContent('Account size 100,000.00 (copy settings)');
+  });
+
+  it('shows the trade history from cTrader with totals, copies and missed copies', async () => {
     window.localStorage.clear();
     const backend = createMockBackend({ autoplay: false });
     render(<App backend={backend} />);
     await userEvent.click(await screen.findByText('History'));
     expect(await screen.findByText('Trade history')).toBeInTheDocument();
-    expect(await screen.findByTestId(`history-follower-${MOCK_LOGINS.followerA}`)).toBeInTheDocument();
-    expect(screen.getByTestId(`history-follower-${MOCK_LOGINS.followerB}`)).toBeInTheDocument();
-    expect(screen.getByTestId('stat-net-pnl').textContent).toMatch(/^[+-]?[\d,]+\.\d\d$/);
+    for (const login of [MOCK_LOGINS.master, MOCK_LOGINS.followerA, MOCK_LOGINS.followerB]) {
+      expect(await screen.findByTestId(`history-account-${login}`)).toBeInTheDocument();
+    }
+    expect(screen.getAllByText(/copy of master #/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/copied to 2 followers/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/not a copy \(opened on this account\)/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('tab', { name: /missed copies/i }));
     expect(await screen.findByText(/max open positions \(5\) reached/i)).toBeInTheDocument();
+    expect(screen.getByText('Dry run')).toBeInTheDocument();
 
-
-    // Dry run: simulated copies, P/L not known.
-    await userEvent.click(screen.getByRole('radio', { name: 'Dry run' }));
-    await waitFor(() => expect(screen.getByTestId('stat-net-pnl')).toHaveTextContent('—'));
+    // Today only: fewer trades than the week.
+    const week = Number(screen.getByRole('tab', { name: /closed trades/i }).textContent!.match(/\((\d+)\)/)![1]);
+    await userEvent.click(screen.getByRole('radio', { name: 'Today' }));
+    await waitFor(() => expect(Number(screen.getByRole('tab', { name: /closed trades/i }).textContent!.match(/\((\d+)\)/)![1])).toBeLessThan(week));
   });
 
   it('shows setup steps when nothing is configured', async () => {
