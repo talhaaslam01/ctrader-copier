@@ -5,6 +5,8 @@ released once, when it first reaches `main` (see `scripts/bump-version.sh`).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
 - Trade history comes from cTrader's own deal history: every closed trade on the master and the followers with its net P/L (after commission and swap), for today or the last 7 days. Copies are linked to their master trade through the order label, so copies closed while the copier was off and manual trades on a follower count too. Slippage, latency and missed copies still come from the copier's records.
 - Dashboard: one card per account, master included, with balance, equity, today's P/L (closed and open) and both FTMO loss meters, shown whether the copier runs or not. The running copier's guard shows on the follower's card.
 
