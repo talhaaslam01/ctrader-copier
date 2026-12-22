@@ -139,12 +139,26 @@ describe('App (mock backend)', () => {
     const master = await screen.findByTestId(`account-${MOCK_LOGINS.master}`);
     await waitFor(() => expect(within(master).getByTestId(`today-${MOCK_LOGINS.master}`)).toHaveTextContent('Today+141.50'));
     expect(within(master).getByText('Within limits')).toBeInTheDocument();
-    expect(within(master).getByTestId(`risk-basis-${MOCK_LOGINS.master}`)).toHaveTextContent('Account size 10,000.00 (first deposit) · day started at 10,250.00');
+    // Daily floor: 10,250 at the start of the day − 5% of the 10,000 account; max: 10,000 − 10%.
     expect(within(master).getByText('Limit at 9,750.00')).toBeInTheDocument();
     expect(within(master).getByText('Limit at 9,000.00')).toBeInTheDocument();
+    // Kept short: no broker line, no account-size line unless it needs attention.
+    expect(within(master).queryByText(/FTMO Platform/)).not.toBeInTheDocument();
+    expect(within(master).queryByText(/Account size/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`size-warning-${MOCK_LOGINS.master}`)).not.toBeInTheDocument();
     // A follower close to its daily limit is flagged even with the copier stopped.
     expect(within(screen.getByTestId(`account-${MOCK_LOGINS.followerB}`)).getByText('Near a limit')).toBeInTheDocument();
-    expect(screen.getByTestId(`risk-basis-${MOCK_LOGINS.followerA}`)).toHaveTextContent('Account size 100,000.00 (copy settings)');
+  });
+
+  it('warns on the card when the account size falls back to the balance at start', async () => {
+    const backend = createMockBackend({ autoplay: false });
+    render(<App backend={backend} />);
+    await screen.findByTestId(`today-${MOCK_LOGINS.master}`);
+    const risk = { balance: 10391.5, equity: 10391.5, dayStartBalance: 10391.5, accountSize: 10391.5, accountSizeSource: 'startingBalance' as const, dailyFloor: 9872, maxFloor: 9352, dailyUsedPct: 0, maxUsedPct: 0, blocked: null };
+    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10391.5, equity: 10391.5, openPositions: 0, risk }]);
+    expect(await screen.findByTestId(`size-warning-${MOCK_LOGINS.master}`)).toHaveTextContent('Set the account size in Copy settings');
+    // No open positions: today's P/L without the closed/open split.
+    expect(screen.getByTestId(`today-${MOCK_LOGINS.master}`)).toHaveTextContent(/^Today0\.00$/);
   });
 
   it('shows the trade history from cTrader with totals, copies and missed copies', async () => {

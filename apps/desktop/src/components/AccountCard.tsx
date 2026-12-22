@@ -1,6 +1,5 @@
 import { Badge, Card, Group, Progress, SimpleGrid, Stack, Text, Tooltip } from '@mantine/core';
 import type { AccountLive, AccountSummary, FollowerSettings, RiskStatus, RiskView } from '../api/types';
-import { accountMeta } from '../lib/accounts';
 import { formatMoney } from '../lib/format';
 
 type Role = 'master' | 'follower' | 'unused';
@@ -16,12 +15,6 @@ function followerSummary(f: FollowerSettings): string {
     .filter(Boolean)
     .join(' · ');
 }
-
-const SIZE_SOURCE: Record<RiskStatus['accountSizeSource'], string> = {
-  settings: 'copy settings',
-  initialDeposit: 'first deposit',
-  startingBalance: 'balance at start, set it in copy settings',
-};
 
 const signed = (v: number) => `${v > 0.004 ? '+' : ''}${formatMoney(Math.abs(v) < 0.005 ? 0 : v)}`;
 const pnlColor = (v: number) => (Math.abs(v) < 0.005 ? 'dimmed' : v > 0 ? 'green' : 'red');
@@ -152,29 +145,28 @@ export function AccountCard({
                 <Text fw={600} fz={20} className="tabular" lh={1.3} c={pnlColor(equity - risk.dayStartBalance)}>
                   {signed(equity - risk.dayStartBalance)}
                 </Text>
-                <Text size="xs" c="dimmed" className="tabular">
-                  {Math.abs(equity - balance) >= 0.005 || open > 0
-                    ? `${signed(balance - risk.dayStartBalance)} closed · ${signed(equity - balance)} open`
-                    : 'closed trades'}
-                </Text>
+                {(Math.abs(equity - balance) >= 0.005 || open > 0) && (
+                  <Text size="xs" c="dimmed" className="tabular">
+                    {signed(balance - risk.dayStartBalance)} closed · {signed(equity - balance)} open
+                  </Text>
+                )}
               </Stack>
             )}
           </Group>
 
           {risk && (
-            <>
-              <SimpleGrid cols={2} spacing="lg">
-                <Meter label="Daily loss" pct={risk.dailyUsedPct} floor={risk.dailyFloor} />
-                <Meter label="Max loss" pct={risk.maxUsedPct} floor={risk.maxFloor} />
-              </SimpleGrid>
-              <Text size="xs" c={risk.accountSizeSource === 'startingBalance' ? 'amber' : 'dimmed'} className="tabular" data-testid={`risk-basis-${login}`}>
-                Account size {formatMoney(risk.accountSize)} ({SIZE_SOURCE[risk.accountSizeSource]}) · day started at {formatMoney(risk.dayStartBalance)}
-              </Text>
-            </>
+            <SimpleGrid cols={2} spacing="lg">
+              <Meter label="Daily loss" pct={risk.dailyUsedPct} floor={risk.dailyFloor} />
+              <Meter label="Max loss" pct={risk.maxUsedPct} floor={risk.maxFloor} />
+            </SimpleGrid>
           )}
-          <Text size="xs" c="dimmed">
-            {accountMeta(account)}
-          </Text>
+          {/* Only worth showing when the limits can't use the real account size. */}
+          {risk?.accountSizeSource === 'startingBalance' && (
+            <Text size="xs" c="amber" data-testid={`size-warning-${login}`}>
+              cTrader didn&apos;t report this account&apos;s first deposit, so the limits use the balance at start ({formatMoney(risk.accountSize)}). Set the account
+              size in Copy settings.
+            </Text>
+          )}
         </Stack>
       )}
       {role === 'follower' && follower && (
