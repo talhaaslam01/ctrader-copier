@@ -1,13 +1,14 @@
-import { Alert, Anchor, Button, Card, Group, Loader, SimpleGrid, Stack, Text, Title } from '@mantine/core';
+import { Alert, Anchor, Button, Card, Group, SimpleGrid, Stack, Text, Title } from '@mantine/core';
 import { IconChartCandle, IconClockHour4, IconCopy, IconListCheck, IconRefresh } from '@tabler/icons-react';
 import { AccountCard } from '../components/AccountCard';
 import { ActivityList } from '../components/ActivityList';
 import { CopierControl } from '../components/CopierControl';
 import { InfoNote } from '../components/InfoNote';
+import { AccountCardSkeleton, CardSkeleton, StatCardsSkeleton } from '../components/Skeletons';
 import { PageHeader } from '../components/PageHeader';
 import { StatCard } from '../components/StatCard';
 import { accountName } from '../lib/accounts';
-import { averageLatency } from '../lib/format';
+import { averageLatency, ftmoResetLocalTime } from '../lib/format';
 import { useNavigate } from '../nav';
 import { useCopier } from '../state/CopierContext';
 
@@ -44,7 +45,7 @@ function Onboarding() {
 const ROLE_ORDER = { master: 0, follower: 1, unused: 2 } as const;
 
 export function Dashboard() {
-  const { overview, accounts, live, accountsLoading, accountsError, refreshAccounts, snapshot, activity, status } = useCopier();
+  const { loaded, overview, accounts, live, accountsLoading, accountsError, refreshAccounts, snapshot, activity, status } = useCopier();
   const navigate = useNavigate();
   const settings = overview?.settings ?? null;
   const latency = averageLatency(activity);
@@ -60,26 +61,30 @@ export function Dashboard() {
       <PageHeader title="Dashboard" description="Copier status, your accounts and recent activity." />
       <Onboarding />
       <Stack gap="xl">
-        <CopierControl />
+        {loaded ? <CopierControl /> : <CardSkeleton lines={2} />}
 
-        <SimpleGrid cols={{ base: 2, md: 4 }} spacing="md">
-          <StatCard label="Master positions" value={snapshot.master.length} icon={<IconChartCandle size={18} stroke={1.7} />} hint={status.state === 'running' ? 'Open now' : 'Copier stopped'} />
-          <StatCard
-            label="Follower copies"
-            value={snapshot.followers.length}
-            icon={<IconCopy size={18} stroke={1.7} />}
-            hint={simulated > 0 ? `${simulated} simulated in dry run` : 'Open now'}
-          />
-          <StatCard label="Actions" value={actions} icon={<IconListCheck size={18} stroke={1.7} />} hint="Orders sent or simulated" />
-          <StatCard label="Copy latency" value={latency != null ? `${latency} ms` : '—'} icon={<IconClockHour4 size={18} stroke={1.7} />} hint="Master fill → follower fill" />
-        </SimpleGrid>
+        {!loaded ? (
+          <StatCardsSkeleton />
+        ) : (
+          <SimpleGrid cols={{ base: 2, md: 4 }} spacing="md">
+            <StatCard label="Master positions" value={snapshot.master.length} icon={<IconChartCandle size={18} stroke={1.7} />} hint={status.state === 'running' ? 'Open now' : 'Copier stopped'} />
+            <StatCard
+              label="Follower copies"
+              value={snapshot.followers.length}
+              icon={<IconCopy size={18} stroke={1.7} />}
+              hint={simulated > 0 ? `${simulated} simulated in dry run` : 'Open now'}
+            />
+            <StatCard label="Actions" value={actions} icon={<IconListCheck size={18} stroke={1.7} />} hint="Orders sent or simulated" />
+            <StatCard label="Copy latency" value={latency != null ? `${latency} ms` : '—'} icon={<IconClockHour4 size={18} stroke={1.7} />} hint="Master fill → follower fill" />
+          </SimpleGrid>
+        )}
 
         <div>
           <Group justify="space-between" mb="sm">
             <Stack gap={0}>
               <Title order={4}>Accounts</Title>
               <Text size="xs" c="dimmed">
-                Live balance, today&apos;s P/L and FTMO loss limits (the day resets at midnight Prague time).
+                Live balance, today&apos;s P/L and FTMO loss limits. The day resets at {ftmoResetLocalTime()} your time (midnight in Prague, as FTMO counts it).
               </Text>
             </Stack>
             <Button variant="subtle" color="gray" size="xs" leftSection={<IconRefresh size={14} />} onClick={refreshAccounts} loading={accountsLoading} disabled={!overview?.signedIn}>
@@ -91,10 +96,11 @@ export function Dashboard() {
               {accountsError}
             </Alert>
           ) : accounts === null ? (
-            accountsLoading ? (
-              <Group justify="center" py="xl">
-                <Loader size="sm" />
-              </Group>
+            accountsLoading || !loaded ? (
+              <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
+                <AccountCardSkeleton />
+                <AccountCardSkeleton />
+              </SimpleGrid>
             ) : (
               <Text c="dimmed" size="sm">
                 Sign in to see your accounts.

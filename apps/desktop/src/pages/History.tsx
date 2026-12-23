@@ -5,9 +5,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { errorMessage } from '../api/backend';
 import type { AccountHistory, HistoryPeriod, LatencyPoint, SkipRecord, TradeHistory, TradeRow } from '../api/types';
 import { PageHeader } from '../components/PageHeader';
+import { StatCardsSkeleton, TableSkeleton } from '../components/Skeletons';
 import { StatCard } from '../components/StatCard';
 import { AccountName, useAccountNames } from '../lib/accounts';
-import { formatLots, formatMoney, formatPrice } from '../lib/format';
+import { formatLots, formatMoney, formatPrice, ftmoResetLocalTime } from '../lib/format';
 import { useCopier } from '../state/CopierContext';
 
 /** The filters chosen on this page, kept while the app is open. */
@@ -158,6 +159,7 @@ function LatencyChart({ points }: { points: LatencyPoint[] }) {
         tickLine="y"
         gridAxis="x"
         withXAxis={false}
+        maxBarWidth={28}
         referenceLines={[{ y: median, color: 'gray.6' }]}
       />
     </Card>
@@ -319,7 +321,10 @@ export function History() {
 
   return (
     <>
-      <PageHeader title="Trade history" description="Closed trades and their P/L as cTrader reports them, with how the copier did. The day starts at midnight Prague time." />
+      <PageHeader
+        title="Trade history"
+        description={`Closed trades and their P/L as cTrader reports them, with how the copier did. "Today" starts at ${ftmoResetLocalTime()} your time (midnight in Prague, as FTMO counts it).`}
+      />
       <Group mb="lg" gap="md" wrap="wrap">
         <Select data={accountOptions} value={account} onChange={(v) => setAccount(v ?? 'all')} allowDeselect={false} w={320} aria-label="Account" />
         <SegmentedControl
@@ -344,6 +349,12 @@ export function History() {
         </Alert>
       )}
 
+      {!report && !error && settings && (
+        <Stack gap="lg">
+          <StatCardsSkeleton count={3} />
+          <TableSkeleton />
+        </Stack>
+      )}
       {empty ? (
         <Card>
           <EmptyState

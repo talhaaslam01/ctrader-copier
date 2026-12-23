@@ -27,7 +27,7 @@ import type { AccountSummary, CopierSettings, SlTpMode } from '../api/types';
 import { InfoNote } from '../components/InfoNote';
 import { PageHeader } from '../components/PageHeader';
 import { AccountOption, accountMeta } from '../lib/accounts';
-import { formatMoney } from '../lib/format';
+import { formatMoney, ftmoResetLocalTime } from '../lib/format';
 import { useCopier } from '../state/CopierContext';
 
 const MAX_NAME = 60;
@@ -411,7 +411,7 @@ export function Followers() {
               Loss limits (FTMO)
             </Text>
             <Text size="xs" c="dimmed" mb="sm">
-              As FTMO: the daily limit is the balance at midnight Prague time minus a share of the account size, the max limit a fixed share below the
+              As FTMO: the daily limit is the balance at the start of the day ({ftmoResetLocalTime()} your time) minus a share of the account size, the max limit a fixed share below the
               account size. Leave the account size empty to use the account&apos;s first deposit. New trades stop being copied when equity gets within the
               buffer of a limit; closes and SL/TP changes still go through.
             </Text>

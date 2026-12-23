@@ -27,6 +27,7 @@ import { type AlertPrefs, chime, loadAlertPrefs, saveAlertPrefs } from '../lib/a
 import { useUpdate } from '../state/update';
 import { InfoNote } from '../components/InfoNote';
 import { PageHeader } from '../components/PageHeader';
+import { CardSkeleton } from '../components/Skeletons';
 import { PalettePicker } from '../components/PalettePicker';
 import { useCopier } from '../state/CopierContext';
 
@@ -400,7 +401,17 @@ function AboutCard({ dataDir }: { dataDir: string }) {
 
 export function Settings() {
   const { overview, refreshOverview } = useCopier();
-  if (!overview) return null;
+  if (!overview) {
+    return (
+      <>
+        <PageHeader title="Settings" description="Connection to cTrader and app preferences." />
+        <Stack gap="lg">
+          <CardSkeleton lines={4} />
+          <CardSkeleton lines={3} />
+        </Stack>
+      </>
+    );
+  }
   return (
     <>
       <PageHeader title="Settings" description="Connection to cTrader and app preferences." />

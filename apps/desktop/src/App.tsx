@@ -1,7 +1,7 @@
-import { AppShell, Badge, Box, Group, MantineProvider, NavLink, ScrollArea, Stack, Text } from '@mantine/core';
+import { AppShell, Badge, Box, Group, MantineProvider, NavLink, ScrollArea, Stack, Text, useComputedColorScheme } from '@mantine/core';
 import { Notifications } from '@mantine/notifications';
 import { IconActivity, IconChartCandle, IconHistory, IconLayoutDashboard, IconSettings, IconUsersGroup } from '@tabler/icons-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Backend } from './api/backend';
 import { AlertsListener } from './components/AlertsListener';
 import { AppLogo } from './components/AppLogo';
@@ -15,8 +15,8 @@ import { History } from './pages/History';
 import { Positions } from './pages/Positions';
 import { Settings } from './pages/Settings';
 import { CopierProvider, useCopier } from './state/CopierContext';
-import { paletteResolver } from './palettes';
-import { PaletteProvider, usePaletteState } from './state/palette';
+import { paletteColors, paletteResolver } from './palettes';
+import { PaletteProvider, usePalette, usePaletteState } from './state/palette';
 import { UpdateProvider, useUpdate } from './state/update';
 import { buildTheme } from './theme';
 
@@ -28,6 +28,20 @@ const PAGES: { id: Page; label: string; icon: typeof IconActivity }[] = [
   { id: 'activity', label: 'Activity', icon: IconActivity },
   { id: 'settings', label: 'Settings', icon: IconSettings },
 ];
+
+/** Remembers the page background so boot.js can paint it before the app loads (no white flash). */
+function BootColors() {
+  const scheme = useComputedColorScheme('dark');
+  const { palette } = usePalette();
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('copier.boot', JSON.stringify({ scheme, bg: paletteColors(palette)[scheme].page }));
+    } catch {
+      // storage unavailable: boot.js falls back to the dark default
+    }
+  }, [scheme, palette]);
+  return null;
+}
 
 function Shell() {
   const [page, setPage] = useState<Page>('dashboard');
@@ -117,6 +131,7 @@ export default function App({ backend }: { backend: Backend }) {
   return (
     <PaletteProvider value={paletteState}>
       <MantineProvider theme={theme} cssVariablesResolver={resolver} defaultColorScheme="dark">
+        <BootColors />
         <Notifications position="bottom-right" />
         <CopierProvider backend={backend}>
           <UpdateProvider backend={backend}>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ActivityEntry } from '../api/types';
-import { averageLatency, describeEvent, formatDuration, formatMoney, formatPrice, statusLook, titleCase, tokenExpiry } from './format';
+import { averageLatency, describeEvent, formatDuration, formatMoney, formatPrice, nextFtmoReset, statusLook, titleCase, tokenExpiry } from './format';
 
 const at = (e: object, id = 1) => ({ id, timeMs: 0, ...e }) as ActivityEntry;
 
@@ -88,5 +88,18 @@ describe('alertFor', async () => {
     expect(alertFor(at({ type: 'reconnected', attempts: 2 }))?.title).toBe('Reconnected');
     expect(alertFor(at({ type: 'masterChange', description: 'x' }))).toBeNull();
     expect(alertFor(at({ type: 'action', mode: 'dryRun', login: 7, description: 'OPEN' }))).toBeNull();
+  });
+});
+
+describe('FTMO day reset', () => {
+  it('is midnight in Prague, in winter and in summer', () => {
+    // 23 Dec, noon UTC: Prague is UTC+1, so midnight there is 23:00 UTC.
+    expect(nextFtmoReset(Date.UTC(2026, 11, 23, 12))).toBe(Date.UTC(2026, 11, 23, 23));
+    // 10 Jul: Prague is UTC+2, so midnight there is 22:00 UTC.
+    expect(nextFtmoReset(Date.UTC(2026, 6, 10, 12))).toBe(Date.UTC(2026, 6, 10, 22));
+    // Just after a reset, the next one is a day later.
+    expect(nextFtmoReset(Date.UTC(2026, 11, 23, 23, 0, 1))).toBe(Date.UTC(2026, 11, 24, 23));
+    // The night summer time ends (25 Oct 2026), the day is 25 hours long.
+    expect(nextFtmoReset(Date.UTC(2026, 9, 25, 12))).toBe(Date.UTC(2026, 9, 25, 23));
   });
 });

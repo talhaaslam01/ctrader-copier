@@ -151,3 +151,37 @@ export function tokenExpiry(expiresAtMs: number, renewWithinDays: number, now = 
         : rtf.format(Math.round(diff / 60_000), 'minute');
   return { state, date, relative };
 }
+
+/** Offset of `timeZone` from UTC at `date`, in ms (wall clock minus UTC). */
+function zoneOffsetMs(timeZone: string, date: Date): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).formatToParts(date);
+  const get = (t: string) => Number(parts.find((p) => p.type === t)!.value);
+  const wall = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'));
+  return wall - Math.floor(date.getTime() / 1000) * 1000;
+}
+
+/** FTMO's day (and its daily loss limit) resets at midnight Prague time. */
+export const FTMO_TIME_ZONE = 'Europe/Prague';
+
+/** The next FTMO day reset (midnight in Prague) as a Unix time in ms. */
+export function nextFtmoReset(now = Date.now()): number {
+  const off = zoneOffsetMs(FTMO_TIME_ZONE, new Date(now));
+  const wall = new Date(now + off);
+  const midnight = Date.UTC(wall.getUTCFullYear(), wall.getUTCMonth(), wall.getUTCDate() + 1);
+  // The offset at midnight itself (differs on daylight-saving days).
+  return midnight - zoneOffsetMs(FTMO_TIME_ZONE, new Date(midnight - off));
+}
+
+/** "18:00" — when the FTMO day resets, in the user's own time zone. */
+export function ftmoResetLocalTime(now = Date.now()): string {
+  return new Date(nextFtmoReset(now)).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+}
