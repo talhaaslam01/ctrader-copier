@@ -5,6 +5,8 @@ released once, when it first reaches `main` (see `scripts/bump-version.sh`).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
 - Copy sets: configure several masters, each with its own followers (an account can be in one set). Each set is started, stopped and paused on its own, in dry run or live; the header shows what runs. Older settings files are read as one set. CLI: `copier run --set <master login>`.
 - Copy settings redesigned around sets: the main follower settings in a compact table, everything else in a follower dialog.
 - Going live asks for a confirmation instead of typing the master login.
