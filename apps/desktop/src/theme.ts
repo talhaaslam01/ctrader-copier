@@ -1,4 +1,4 @@
-import { Badge, Button, Card, createTheme, defaultVariantColorsResolver, type MantineThemeOverride, NavLink, Paper, Table, Tooltip, type VariantColorsResolver } from '@mantine/core';
+import { Badge, Button, Card, Checkbox, createTheme, defaultVariantColorsResolver, type MantineThemeOverride, NavLink, Paper, Radio, Switch, Table, Tabs, Tooltip, type VariantColorsResolver } from '@mantine/core';
 import { type Palette, paletteTuples } from './palettes';
 
 /** Filled primary buttons use the palette's button text (dark on pastel palettes). */
@@ -49,6 +49,11 @@ export function buildTheme(palette: Palette): MantineThemeOverride {
       NavLink: NavLink.extend({ classNames: { root: 'nav-link' } }),
       Table: Table.extend({ defaultProps: { verticalSpacing: 'sm', horizontalSpacing: 'md' } }),
       Tooltip: Tooltip.extend({ defaultProps: { withArrow: true, openDelay: 250 } }),
+      // "On" states in the stronger accent (see strongAccent in palettes.ts).
+      Switch: Switch.extend({ vars: (_theme, props) => ({ root: props.color ? {} : { '--switch-color': 'var(--app-accent-strong)' } }) }),
+      Checkbox: Checkbox.extend({ vars: (_theme, props) => ({ root: props.color ? {} : { '--checkbox-color': 'var(--app-accent-strong)' } }) }),
+      Radio: Radio.extend({ vars: (_theme, props) => ({ root: props.color ? {} : { '--radio-color': 'var(--app-accent-strong)' } }) }),
+      Tabs: Tabs.extend({ vars: (_theme, props) => ({ root: props.color ? {} : { '--tabs-color': 'var(--app-accent-strong)' } }) }),
     },
   });
 }

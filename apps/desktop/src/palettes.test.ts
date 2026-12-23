@@ -23,6 +23,11 @@ describe('palettes meet WCAG AA contrast', () => {
             expect(contrastRatio(v[`--mantine-color-${name}-text`], s.card), name).toBeGreaterThanOrEqual(AA);
           }
         });
+        it(`${scheme}: switches and checkboxes stand out when on`, () => {
+          // WCAG 1.4.11: 3:1 for controls against what's around them.
+          expect(contrastRatio(c.strong, s.card)).toBeGreaterThanOrEqual(3);
+          expect(v['--app-accent-strong']).toBe(c.strong);
+        });
         it(`${scheme}: text on filled buttons`, () => {
           expect(contrastRatio(c.buttonText, v['--mantine-primary-color-filled'])).toBeGreaterThanOrEqual(AA);
           expect(v['--mantine-primary-color-contrast']).toBe(c.buttonText);

@@ -111,10 +111,21 @@ export function paletteColors(p: Palette) {
     solid,
     solidHover,
     buttonText: p.buttonText ?? '#ffffff',
+    strong: strongAccent(p),
   };
 }
 
 const tuple = (values: string[]) => values as unknown as MantineColorsTuple;
+
+/**
+ * Accent for small "on" states (switches, checkboxes, radios, tab underline).
+ * Pastel palettes use a deeper step here: a pastel track next to a white knob
+ * reads as disabled.
+ */
+function strongAccent(p: Palette): string {
+  const a = RADIX[p.accent].light;
+  return p.buttonText ? a[8] : a[p.solidStep - 1];
+}
 
 /** Mantine color tuples (light → dark) for a palette. */
 export function paletteTuples(p: Palette): Record<'dark' | 'gray' | 'brand' | 'green' | 'red' | 'amber', MantineColorsTuple> {
@@ -166,6 +177,7 @@ export function paletteResolver(p: Palette): CSSVariablesResolver {
       '--mantine-primary-color-light-hover': brand['--mantine-color-brand-light-hover'],
       '--mantine-primary-color-light-color': brand['--mantine-color-brand-light-color'],
       '--mantine-primary-color-contrast': p.buttonText ?? '#ffffff',
+      '--app-accent-strong': strongAccent(p),
       '--mantine-color-brand-contrast': p.buttonText ?? '#ffffff',
     };
   };
