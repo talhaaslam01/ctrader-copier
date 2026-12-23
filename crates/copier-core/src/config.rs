@@ -4,6 +4,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
+use crate::secrets::Secret;
 
 /// cTrader Open API environment. FTMO accounts report which one they belong
 /// to via `ProtoOACtidTraderAccount.isLive`.
@@ -67,7 +68,7 @@ pub const ENV_DATA_DIR: &str = "CTRADER_COPIER_DATA_DIR";
 /// A folder with this name next to the executable switches to portable mode:
 /// all data is stored there instead of the per-user app data directory.
 pub const PORTABLE_DIR: &str = "data";
-/// Credentials saved by the desktop app, in the data directory.
+/// Credentials saved by the desktop app (file name, where files are used).
 pub const CREDENTIALS_FILE: &str = "credentials.json";
 
 impl AppCredentials {
@@ -78,33 +79,29 @@ impl AppCredentials {
     }
 
     /// Environment variables (CLI / `.env`) if they are all set, otherwise
-    /// `credentials.json` in the data directory (saved by the desktop app).
+    /// those saved by the desktop app.
     pub fn load(data_dir: &Path) -> Result<Self> {
         let any_env = [ENV_CLIENT_ID, ENV_CLIENT_SECRET, ENV_REDIRECT_URI].iter().any(|k| std::env::var_os(k).is_some());
         if any_env {
             return Self::from_env();
         }
-        Self::load_file(data_dir)?.ok_or_else(|| {
+        Self::load_saved(data_dir)?.ok_or_else(|| {
             Error::Config("Open API credentials are not configured (enter them in Settings, or set them in .env)".into())
         })
     }
 
-    pub fn load_file(data_dir: &Path) -> Result<Option<Self>> {
-        match std::fs::read_to_string(data_dir.join(CREDENTIALS_FILE)) {
-            Ok(text) => {
-                let creds: Self = serde_json::from_str(&text)?;
-                creds.validate()?;
-                Ok(Some(creds))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+    /// Credentials saved by the app (see [`crate::secrets`] for where).
+    pub fn load_saved(data_dir: &Path) -> Result<Option<Self>> {
+        let Some(text) = Secret::new(data_dir, CREDENTIALS_FILE).load()? else { return Ok(None) };
+        let creds: Self = serde_json::from_str(&text)?;
+        creds.validate()?;
+        Ok(Some(creds))
     }
 
-    /// Saves to `credentials.json` (owner-only permissions on Unix).
+    /// Saves the credentials for [`load_saved`](Self::load_saved).
     pub fn save(&self, data_dir: &Path) -> Result<()> {
         self.validate()?;
-        write_private_file(&data_dir.join(CREDENTIALS_FILE), &serde_json::to_vec_pretty(self)?)
+        Secret::new(data_dir, CREDENTIALS_FILE).save(&serde_json::to_string(self)?)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -160,9 +157,12 @@ pub fn data_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::current_exe().ok().and_then(|exe| portable_dir_beside(&exe)) {
         return Ok(dir);
     }
-    directories::ProjectDirs::from("", "", "ctrader-copier")
-        .map(|d| d.data_dir().to_path_buf())
-        .ok_or_else(|| Error::Config("could not determine a home directory".into()))
+    user_data_dir().ok_or_else(|| Error::Config("could not determine a home directory".into()))
+}
+
+/// The normal per-user data directory.
+pub(crate) fn user_data_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", "ctrader-copier").map(|d| d.data_dir().to_path_buf())
 }
 
 /// The portable data folder next to `exe`, if it exists.
@@ -225,14 +225,14 @@ mod tests {
     #[test]
     fn credentials_file_roundtrip_and_validation() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(AppCredentials::load_file(dir.path()).unwrap(), None);
+        assert_eq!(AppCredentials::load_saved(dir.path()).unwrap(), None);
         let creds = AppCredentials {
             client_id: "id".into(),
             client_secret: "secret".into(),
             redirect_uri: "http://localhost:8765/callback".into(),
         };
         creds.save(dir.path()).unwrap();
-        assert_eq!(AppCredentials::load_file(dir.path()).unwrap(), Some(creds.clone()));
+        assert_eq!(AppCredentials::load_saved(dir.path()).unwrap(), Some(creds.clone()));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

@@ -13,7 +13,7 @@ import { GoLiveModal } from './GoLiveModal';
 
 /** Start/stop one copy set. Dry run is the normal start; live needs confirmation. */
 export function CopierControl({ set }: { set: CopySet }) {
-  const { overview, statusOf, snapshotOf, start, stop, panic } = useCopier();
+  const { overview, statusOf, snapshotOf, start, stop, panic, goLiveRequest, clearGoLiveRequest } = useCopier();
   const status = statusOf(set.master);
   const snapshot = snapshotOf(set.master);
   const [liveOpen, setLiveOpen] = useState(false);
@@ -29,6 +29,13 @@ export function CopierControl({ set }: { set: CopySet }) {
   const settings = overview?.settings ?? null;
   const ready = !!settings && !!overview?.signedIn && overview.credentials.source !== 'none';
   const followers = set.followers.filter((f) => f.enabled).length;
+  // "Go live…" from the tray ends up here, behind the same confirmation.
+  const canGoLive = ready && followers > 0 && status.state === 'stopped';
+  useEffect(() => {
+    if (goLiveRequest !== set.master || !overview) return;
+    if (canGoLive) setLiveOpen(true);
+    clearGoLiveRequest();
+  }, [goLiveRequest, set.master, overview, canGoLive, clearGoLiveRequest]);
   const look = statusLook(status);
   const running = status.state === 'running';
   const title = running ? (status.mode === 'live' ? 'Live copying' : 'Dry run') : look.label;

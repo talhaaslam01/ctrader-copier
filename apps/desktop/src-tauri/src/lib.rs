@@ -3,14 +3,14 @@
 mod commands;
 pub mod monitor;
 pub mod service;
+mod tray;
 mod tray_host;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use service::{ActivityEntry, CopierService, CopierStatus, Sink};
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 /// Whether closing the window hides it to the tray (copier keeps running)
@@ -18,7 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 pub struct CloseToTray(pub AtomicBool);
 
 /// Whether the tray icon was created.
-struct TrayBuilt(AtomicBool);
+pub struct TrayBuilt(AtomicBool);
 
 /// True when a tray icon is actually visible, so a hidden window can be
 /// brought back from it. Checked each time (a panel may start later).
@@ -26,43 +26,32 @@ pub fn tray_usable(app: &AppHandle) -> bool {
     app.try_state::<TrayBuilt>().is_some_and(|t| t.0.load(Ordering::Relaxed)) && tray_host::present()
 }
 
-fn show_main_window(app: &AppHandle) {
+/// Shows the main window (from the tray, a second launch, or once the UI is
+/// ready). The UI plays its opening animation when the window was hidden.
+pub fn show_main_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
+        if !w.is_visible().unwrap_or(true) {
+            let _ = app.emit(events::WINDOW_SHOWN, ());
+        }
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
     }
 }
 
-fn build_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "Show cTrader Copier", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
-    let mut tray = TrayIconBuilder::with_id("main")
-        .tooltip("cTrader Copier")
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => show_main_window(app),
-            "quit" => {
-                if let Some(svc) = app.try_state::<CopierService>() {
-                    svc.stop_all();
-                }
-                app.exit(0);
-            }
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                show_main_window(tray.app_handle());
-            }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
+/// Whether the main window was shown for the first time.
+pub struct Revealed(AtomicBool);
+
+/// Shows the window once at start-up. It starts hidden, because an empty web
+/// view is a dark rectangle until the UI has loaded.
+pub fn reveal(app: &AppHandle) {
+    if !app.state::<Revealed>().0.swap(true, Ordering::Relaxed) {
+        show_main_window(app);
     }
-    tray.build(app)?;
-    Ok(())
 }
+
+/// If the UI never reports that it is ready, show the window anyway.
+const REVEAL_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Event names the frontend listens to.
 pub mod events {
@@ -70,6 +59,10 @@ pub mod events {
     pub const SNAPSHOT: &str = "copier:snapshot";
     pub const STATUS: &str = "copier:status";
     pub const ACCOUNTS: &str = "copier:accounts";
+    /// "Go live…" in the tray menu, with the set's master login.
+    pub const GO_LIVE: &str = "copier:go-live";
+    /// The window is about to be shown after being hidden.
+    pub const WINDOW_SHOWN: &str = "app:window-shown";
 }
 
 struct TauriSink(AppHandle);
@@ -83,6 +76,7 @@ impl Sink for TauriSink {
     }
     fn status(&self, status: &CopierStatus) {
         let _ = self.0.emit(events::STATUS, status);
+        tray::refresh(&self.0);
     }
     fn accounts(&self, live: &[monitor::AccountLive]) {
         let _ = self.0.emit(events::ACCOUNTS, live);
@@ -92,19 +86,28 @@ impl Sink for TauriSink {
 pub fn run() {
     copier_core::init_crypto();
     tauri::Builder::default()
+        // First, so a second launch does nothing but show the running app.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main_window(app)))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(CloseToTray(AtomicBool::new(true)))
         .manage(TrayBuilt(AtomicBool::new(false)))
+        .manage(Revealed(AtomicBool::new(false)))
         .setup(|app| {
+            service::clean_up_after_update();
             let data_dir = copier_core::config::data_dir()?;
             app.manage(CopierService::new(data_dir, Arc::new(TauriSink(app.handle().clone()))));
             // No tray (missing appindicator library): run without it.
-            match build_tray(app) {
+            match tray::build(app.handle()) {
                 Ok(()) => app.state::<TrayBuilt>().0.store(true, Ordering::Relaxed),
                 Err(e) => eprintln!("tray icon unavailable: {e}"),
             }
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(REVEAL_TIMEOUT);
+                reveal(&handle);
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -137,6 +140,9 @@ pub fn run() {
             commands::history,
             commands::app_version,
             commands::check_for_update,
+            commands::install_update,
+            commands::restart_app,
+            commands::ui_ready,
             commands::status,
             commands::snapshot,
             commands::activity,

@@ -28,6 +28,8 @@ interface State {
   live: Record<number, AccountLive>;
   accountsLoading: boolean;
   accountsError: string | null;
+  /** Set whose "Go live…" was chosen in the tray, until its dialog opens. */
+  goLiveRequest: number | null;
 }
 
 type Action =
@@ -40,7 +42,8 @@ type Action =
   | { type: 'accounts'; accounts: AccountSummary[] }
   | { type: 'accountsLive'; live: AccountLive[] }
   | { type: 'accountsError'; error: string }
-  | { type: 'settings'; settings: CopierSettings };
+  | { type: 'settings'; settings: CopierSettings }
+  | { type: 'goLive'; master: number | null };
 
 const initial: State = {
   loaded: false,
@@ -52,6 +55,7 @@ const initial: State = {
   live: {},
   accountsLoading: false,
   accountsError: null,
+  goLiveRequest: null,
 };
 
 /** Applies statuses that are newer than what is shown (replies to commands can arrive after newer events). */
@@ -131,6 +135,8 @@ function reducer(state: State, action: Action): State {
     }
     case 'accountsError':
       return { ...state, accountsLoading: false, accountsError: action.error };
+    case 'goLive':
+      return { ...state, goLiveRequest: action.master };
     case 'settings':
       return state.overview ? { ...state, overview: { ...state.overview, settings: action.settings } } : state;
   }
@@ -150,6 +156,7 @@ export interface CopierContextValue extends State {
   start(master: number, live?: boolean): Promise<void>;
   stop(master: number): Promise<void>;
   panic(master: number): Promise<void>;
+  clearGoLiveRequest(): void;
 }
 
 const Ctx = createContext<CopierContextValue | null>(null);
@@ -228,6 +235,7 @@ export function CopierProvider({ backend, children }: { backend: Backend; childr
         snapshot: (snapshot) => dispatch({ type: 'snapshot', snapshot }),
         status: (status) => dispatch({ type: 'status', status }),
         accounts: (live) => dispatch({ type: 'accountsLive', live }),
+        goLive: (master) => dispatch({ type: 'goLive', master }),
       });
       const [overview, activity, snapshots] = await Promise.all([backend.overview(), backend.activity(), backend.snapshot()]);
       if (cancelled) return;
@@ -274,6 +282,7 @@ export function CopierProvider({ backend, children }: { backend: Backend; childr
       async stop(master) {
         dispatch({ type: 'status', status: await backend.stop(master) });
       },
+      clearGoLiveRequest: () => dispatch({ type: 'goLive', master: null }),
       async panic(master) {
         await backend.panic(master);
       },

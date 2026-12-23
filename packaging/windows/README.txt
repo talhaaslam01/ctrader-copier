@@ -18,6 +18,7 @@ First start
 Where your settings are stored
 - By default in %APPDATA%\ctrader-copier\data, so they stay when you replace
   this folder with a newer version.
+- The sign-in and client secret are in the Windows Credential Manager.
 - Portable mode: create a folder named "data" next to "cTrader Copier.exe" and
   everything (sign-in, settings, activity log) is stored there instead.
 
@@ -26,4 +27,6 @@ Safety
   Live copying needs "Go live" and a confirmation, per copy set.
 
 Updates
-- The app checks GitHub for a new version once a day (Settings -> About & updates).
+- New versions are installed in the background once a day and used from the next
+  start. Turn this off under Settings -> About & updates. The app needs write
+  access to its own folder for this.

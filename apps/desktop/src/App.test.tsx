@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createMockBackend, MOCK_LOGINS } from './api/mock';
 import App from './App';
 import { render } from '@testing-library/react';
@@ -72,20 +72,6 @@ describe('App (mock backend)', () => {
     expect(screen.getByTestId(`account-${MOCK_LOGINS.followerB}`)).toHaveTextContent('Guard active');
     // The panic warning raised a desktop notification.
     await waitFor(() => expect(backend.sentNotifications.some((n) => n.body.startsWith('PANIC'))).toBe(true));
-  });
-
-  it('checks for updates on startup and downloads from Settings', async () => {
-    window.localStorage.clear();
-    const backend = createMockBackend({ autoplay: false });
-    render(<App backend={backend} />);
-    expect(await screen.findByTestId('update-badge')).toHaveTextContent('v0.2.0');
-    expect(await screen.findByText(/Version 0\.1\.0/)).toBeInTheDocument();
-    await userEvent.click(screen.getByTestId('update-badge'));
-    expect(await screen.findByTestId('update-notes')).toHaveTextContent('Trade history');
-    await userEvent.click(screen.getByRole('button', { name: /download v0\.2\.0/i }));
-    expect(backend.openedUrls[0]).toContain('/releases/tag/v0.2.0');
-    // Checked today: no automatic check on the next start.
-    expect(Number(window.localStorage.getItem('copier.updateCheckedAt'))).toBeGreaterThan(0);
   });
 
   it('toggles start with Windows and alert preferences', async () => {
@@ -174,6 +160,9 @@ describe('App (mock backend)', () => {
   });
 
   it('shows the trade history from cTrader with totals, copies and missed copies', async () => {
+    // Midday: just after midnight the sample data has no trades today.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-16T15:00:00Z') });
+    onTestFinished(() => void vi.useRealTimers());
     window.localStorage.clear();
     const backend = createMockBackend({ autoplay: false });
     render(<App backend={backend} />);
@@ -256,18 +245,6 @@ describe('App (mock backend)', () => {
     await userEvent.click(await screen.findByText('Settings'));
     expect(await screen.findByText('Not signed in')).toBeInTheDocument();
     expect(screen.queryByTestId('token-expiry')).toBeNull();
-  });
-
-  it('switches the color palette and remembers it', async () => {
-    window.localStorage.clear();
-    render(<App backend={createMockBackend({ autoplay: false })} />);
-    await userEvent.click(await screen.findByText('Settings'));
-    const iris = await screen.findByTestId('palette-iris');
-    // Cream · Lavender is the default.
-    expect(screen.getByTestId('palette-cream')).toHaveAttribute('aria-pressed', 'true');
-    await userEvent.click(iris);
-    expect(iris).toHaveAttribute('aria-pressed', 'true');
-    expect(window.localStorage.getItem('copier.palette.v2')).toBe('iris');
   });
 
   it('blocks saving an invalid multiplier', async () => {

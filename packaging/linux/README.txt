@@ -28,4 +28,6 @@ Safety
   Live copying needs "Go live" and a confirmation, per copy set.
 
 Updates
-- The app checks GitHub for a new version once a day (Settings -> About & updates).
+- New versions are installed in the background once a day and used from the next
+  start. Turn this off under Settings -> About & updates. The app needs write
+  access to its own folder for this.

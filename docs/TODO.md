@@ -56,8 +56,10 @@ Dry-run session on 2026-12-21 (US100.cash, FTMO demo): `copier run` + `copier wa
 - [x] Trade history and stats per follower (P/L, slippage, missed copies); latency chart. Since v0.3.0 the closed trades and P/L come from cTrader's deal list (`trades.rs`), copies linked by the `cpy:` deal label; `history.db` adds slippage, latency and missed copies.
 - [x] Dashboard account cards combine balance, equity, today's P/L and the FTMO meters for every account (master included), computed by the account monitor whether the copier runs or not. History page with live/dry-run, follower and period filters; records in `history.db` (`history.rs`). P/L comes from the copies' closing deals; copies that closed while the copier was off are marked without a result.
 - [x] Equity (not just balance) on account cards, updated live: an account monitor (its own read-only connection) polls unrealized P/L every second and takes balance changes from trader updates and deals.
-- [ ] Store credentials and token in the OS keychain (Windows Credential Manager) instead of JSON files.
-- [x] New default palette Cream · Lavender (v0.4.0); the four earlier palettes stay selectable.
+- [x] Credentials and token in the Windows Credential Manager (`secrets.rs`; files in portable mode and on Linux).
+- [x] One theme, Slate · Indigo with a dark grey dark mode (`colors.ts`); own title bar and scrollbars.
+- [x] Tray shows what runs and starts/stops sets; single instance; window shown only once loaded.
+- [ ] **User:** check on Windows: title bar (drag, resize, snap), tray dot and menu, Credential Manager entries, no dark start.
 
 ## 7. Windows build
 
@@ -70,5 +72,6 @@ Dry-run session on 2026-12-21 (US100.cash, FTMO demo): `copier run` + `copier wa
 ## Housekeeping
 
 - [x] Versioning: single version in Cargo.toml, `scripts/bump-version.sh`, CHANGELOG.md; release `vX.Y.Z` is published once per version on merge to `main`.
-- [x] Update check in the app (GitHub releases API, daily + manual, download link). Optional later: signed auto-install with tauri-plugin-updater (needs a signing key as a repo secret).
-- [x] GitHub Actions: CI on every push (clippy, Rust tests, frontend tests, e2e, portable Windows and Linux builds); the release runs after CI has passed on `main` and builds the commit CI tested (`.github/workflows/`). Pushing workflow files needs the `workflow` scope on the gh token.
+- [x] Automatic updates for the portable app (`self_update.rs`): signed releases, installed in the background, used from the next start. tauri-plugin-updater only supports installers.
+- [ ] **User:** back up the signing key and check the first real update (0.5.0 → next).
+- [x] GitHub Actions: CI on `main`, pull requests and on demand (clippy, Rust tests, frontend tests, e2e, portable Windows and Linux builds); the release runs after CI has passed on `main` and publishes the archives CI built (`.github/workflows/`). Pushing workflow files needs the `workflow` scope on the gh token.

@@ -76,8 +76,12 @@ export interface TokenStatus {
   renewWithinDays: number;
 }
 
+/** Where the sign-in and client secret are kept. */
+export type SecretStorage = 'keychain' | 'files';
+
 export interface Overview {
   dataDir: string;
+  secretStorage: SecretStorage;
   credentials: CredentialsInfo;
   signedIn: boolean;
   token: TokenStatus | null;
@@ -223,6 +227,10 @@ export interface UpdateCheck {
   current: string;
   latest: ReleaseInfo | null;
   updateAvailable: boolean;
+  /** The app can install it itself (else: download page). */
+  installable: boolean;
+  /** Installed; used from the next start. */
+  ready: boolean;
 }
 
 // ---- trade history (from cTrader's deal history + history.db) ----------------

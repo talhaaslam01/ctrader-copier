@@ -8,7 +8,7 @@
 //! captures the redirect automatically; otherwise the user pastes the URL they
 //! were redirected to and [`extract_code`] pulls the code out of it.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ use url::Url;
 
 use crate::config::AppCredentials;
 use crate::error::{Error, Result};
+use crate::secrets::Secret;
 
 pub const AUTHORIZE_URL: &str = "https://id.ctrader.com/my/settings/openapi/grantingaccess/";
 pub const TOKEN_URL: &str = "https://openapi.ctrader.com/apps/token";
@@ -318,40 +319,33 @@ pub async fn begin_login(creds: &AppCredentials) -> PendingLogin {
     PendingLogin { url, listener, listener_error }
 }
 
-/// Stores the token set as JSON in the data directory.
+/// Stores the token set as JSON (see [`crate::secrets`] for where).
 #[derive(Debug, Clone)]
 pub struct TokenStore {
-    path: PathBuf,
+    secret: Secret,
 }
 
 impl TokenStore {
     pub fn new(data_dir: &Path) -> Self {
-        Self { path: data_dir.join("token.json") }
+        Self { secret: Secret::new(data_dir, "token.json") }
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// Where the token is kept, for messages.
+    pub fn location(&self) -> String {
+        self.secret.location()
     }
 
     pub fn load(&self) -> Result<Option<TokenSet>> {
-        match std::fs::read_to_string(&self.path) {
-            Ok(s) => Ok(Some(serde_json::from_str(&s)?)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        Ok(self.secret.load()?.map(|s| serde_json::from_str(&s)).transpose()?)
     }
 
-    /// Writes atomically (temp file + rename) and, on Unix, with 0600 permissions.
     pub fn save(&self, token: &TokenSet) -> Result<()> {
-        crate::config::write_private_file(&self.path, &serde_json::to_vec_pretty(token)?)
+        self.secret.save(&serde_json::to_string(token)?)
     }
 
     /// Deletes the stored token (sign out).
     pub fn clear(&self) -> Result<()> {
-        match std::fs::remove_file(&self.path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        }
+        self.secret.clear()
     }
 }
 
@@ -504,7 +498,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(store.path()).unwrap().permissions().mode();
+            let mode = std::fs::metadata(dir.path().join("token.json")).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
     }

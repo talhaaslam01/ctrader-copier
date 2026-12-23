@@ -5,6 +5,12 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: './e2e',
   timeout: 60_000,
-  use: { baseURL: 'http://localhost:4173', viewport: { width: 1320, height: 860 }, colorScheme: 'dark' },
+  use: {
+    baseURL: 'http://localhost:4173',
+    viewport: { width: 1320, height: 860 },
+    colorScheme: 'dark',
+    // Show scrollbars: they are styled by the app.
+    launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] },
+  },
   webServer: { command: 'npx vite build && npx vite preview --port 4173 --strictPort', url: 'http://localhost:4173', reuseExistingServer: false, timeout: 120_000 },
 });

@@ -7,6 +7,18 @@ export interface BackendHandlers {
   status?: (status: CopierStatus) => void;
   /** Live balance and equity, while signed in. */
   accounts?: (live: AccountLive[]) => void;
+  /** "Go live…" was chosen in the tray for this set (its master's login). */
+  goLive?: (master: number) => void;
+}
+
+/** The buttons of the app's own title bar. */
+export interface WindowControls {
+  minimize(): Promise<void>;
+  toggleMaximize(): Promise<void>;
+  /** Hides to the tray or quits, depending on the setting. */
+  close(): Promise<void>;
+  /** Reports the current state, then every change; resolves with an unsubscribe function. */
+  onMaximizedChange(handler: (maximized: boolean) => void): Promise<() => void>;
 }
 
 /** Everything the UI can ask of the app. Implemented by Tauri and by the mock. */
@@ -46,6 +58,15 @@ export interface Backend {
   appVersion(): Promise<string>;
   /** Asks GitHub whether a newer release exists. */
   checkForUpdate(): Promise<UpdateCheck>;
+  /** Installs the update found by the last check; it is used from the next start. */
+  installUpdate(): Promise<UpdateCheck>;
+  /** Restarts the app (refused while a set runs). */
+  restart(): Promise<void>;
+  /** The UI has rendered, so the window can be shown. */
+  uiReady(): Promise<void>;
+  /** Called whenever the window appears after being hidden. */
+  onWindowShown(handler: () => void): Promise<() => void>;
+  readonly window: WindowControls;
   /** Opens a link in the default browser. */
   openUrl(url: string): Promise<void>;
   /** Subscribes to live updates; resolves with an unsubscribe function. */

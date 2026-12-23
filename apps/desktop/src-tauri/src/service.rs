@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use copier_core::auth::{self, TokenStore};
@@ -13,8 +13,10 @@ use copier_core::engine::{Engine, EngineEvent, EngineSetup, EngineSnapshot, Foll
 use copier_core::copy::SymbolSpec;
 use copier_core::history::{History, HistoryQuery};
 use copier_core::trades::{self, AccountTrades, ClosedTrade, Period, TradeHistory, TradeHistoryQuery};
+use copier_core::secrets::{self, SecretStorage};
 use copier_core::session::{self, Session};
-use copier_core::{AccountInfo, Client, api};
+use copier_core::update::{ReleaseInfo, UpdateCheck};
+use copier_core::{self_update, AccountInfo, Client, api};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -136,6 +138,8 @@ pub struct TokenStatus {
 #[serde(rename_all = "camelCase")]
 pub struct Overview {
     pub data_dir: String,
+    /// Where the sign-in and the client secret are kept.
+    pub secret_storage: SecretStorage,
     pub credentials: CredentialsInfo,
     pub signed_in: bool,
     pub token: Option<TokenStatus>,
@@ -160,6 +164,35 @@ pub struct AccountSummary {
     pub currency: Option<String>,
     pub leverage: Option<u32>,
     pub error: Option<String>,
+}
+
+/// An update check, and how far installing it has got.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStatus {
+    #[serde(flatten)]
+    pub check: UpdateCheck,
+    /// The app can install this release itself (else: download page).
+    pub installable: bool,
+    /// Installed; used from the next start.
+    pub ready: bool,
+}
+
+/// The app's own file. Read once at start-up: an update renames the running
+/// file, after which Linux reports the renamed path.
+fn app_file() -> Option<&'static Path> {
+    static FILE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    FILE.get_or_init(|| std::env::current_exe().ok()).as_deref()
+}
+
+/// Removes the previous version left by an update. Call first at start-up.
+pub fn clean_up_after_update() {
+    // Development builds never update themselves.
+    if let Some(exe) = app_file()
+        && !cfg!(debug_assertions)
+    {
+        self_update::clean_up(exe);
+    }
 }
 
 /// One copy set's run.
@@ -219,6 +252,15 @@ pub struct CopierService {
     hub: crate::monitor::Hub,
     /// Symbol name and spec per (account, symbol), for the trade history.
     symbols: Arc<Mutex<SymbolCache>>,
+    updates: Arc<tokio::sync::Mutex<Updates>>,
+}
+
+#[derive(Default)]
+struct Updates {
+    /// The release found by the last check.
+    latest: Option<ReleaseInfo>,
+    /// Version already put in place, waiting for a restart.
+    installed: Option<String>,
 }
 
 type SymbolCache = HashMap<(i64, i64), (String, Option<SymbolSpec>)>;
@@ -247,6 +289,7 @@ impl CopierService {
             history: Arc::default(),
             hub: Arc::default(),
             symbols: Arc::default(),
+            updates: Arc::default(),
         }
     }
 
@@ -261,7 +304,7 @@ impl CopierService {
         let (source, creds) = if env_set {
             (CredentialsSource::Env, AppCredentials::from_env().ok())
         } else {
-            match AppCredentials::load_file(&self.data_dir).ok().flatten() {
+            match AppCredentials::load_saved(&self.data_dir).ok().flatten() {
                 Some(c) => (CredentialsSource::File, Some(c)),
                 None => (CredentialsSource::None, None),
             }
@@ -280,7 +323,7 @@ impl CopierService {
         }
         let client_secret = match input.client_secret.filter(|s| !s.trim().is_empty()) {
             Some(secret) => secret,
-            None => AppCredentials::load_file(&self.data_dir)
+            None => AppCredentials::load_saved(&self.data_dir)
                 .map_err(err)?
                 .map(|c| c.client_secret)
                 .ok_or("enter the client secret")?,
@@ -565,6 +608,7 @@ impl CopierService {
     pub fn overview(&self) -> Overview {
         Overview {
             data_dir: self.data_dir.display().to_string(),
+            secret_storage: secrets::storage_for(&self.data_dir),
             credentials: self.credentials_info(),
             signed_in: self.signed_in(),
             token: self.token_status(),
@@ -734,8 +778,27 @@ impl CopierService {
     }
 
     /// Asks GitHub whether a newer release exists.
-    pub async fn check_for_update(&self) -> Res<copier_core::update::UpdateCheck> {
-        copier_core::update::check(&auth::http_client(), UPDATE_REPO, app_version()).await.map_err(err)
+    pub async fn check_for_update(&self) -> Res<UpdateStatus> {
+        let check = copier_core::update::check(&auth::http_client(), UPDATE_REPO, app_version()).await.map_err(err)?;
+        let mut updates = self.updates.lock().await;
+        updates.latest = check.latest;
+        Ok(update_status(&updates))
+    }
+
+    /// Installs the release found by the last check over the app's own file.
+    /// The running app carries on; the new version is used from the next start.
+    pub async fn install_update(&self) -> Res<UpdateStatus> {
+        // Held throughout, so two installs can't overlap.
+        let mut updates = self.updates.lock().await;
+        let status = update_status(&updates);
+        if status.ready {
+            return Ok(status);
+        }
+        let release = updates.latest.clone().filter(|_| status.installable).ok_or("there is no update this app can install itself")?;
+        let exe = app_file().ok_or("could not find the app's own file")?;
+        self_update::install(&release, exe).await.map_err(err)?;
+        updates.installed = Some(release.version);
+        Ok(update_status(&updates))
     }
 
     /// Panic button: closes every copy, cancels pending copies and pauses
@@ -800,6 +863,17 @@ impl CopierService {
         };
         self.sink.status(&status);
         status
+    }
+}
+
+fn update_status(updates: &Updates) -> UpdateStatus {
+    let check = copier_core::update::compare(app_version(), updates.latest.clone());
+    let latest = updates.latest.as_ref();
+    UpdateStatus {
+        ready: latest.is_some_and(|l| updates.installed.as_ref() == Some(&l.version)),
+        // A development build must not replace itself with a release.
+        installable: check.update_available && !cfg!(debug_assertions) && latest.is_some_and(self_update::installable),
+        check,
     }
 }
 
@@ -956,7 +1030,7 @@ mod tests {
         assert!(!serde_json::to_string(&info).unwrap().contains("s3cret"));
         // Saving again without a secret keeps the stored one.
         svc.save_credentials(CredentialsInput { client_id: "456".into(), ..input(None) }).unwrap();
-        assert_eq!(AppCredentials::load_file(svc.data_dir()).unwrap().unwrap().client_secret, "s3cret");
+        assert_eq!(AppCredentials::load_saved(svc.data_dir()).unwrap().unwrap().client_secret, "s3cret");
     }
 
     #[test]
@@ -1023,7 +1097,21 @@ mod tests {
         assert_eq!(overview.token, Some(TokenStatus { expires_at_ms: 1_800_000_000_000, renew_within_days: 7 }));
         let json = serde_json::to_string(&overview).unwrap();
         assert!(json.contains("\"expiresAtMs\":1800000000000"), "{json}");
-        assert!(!json.contains("secret"), "tokens must never be sent to the UI");
+        assert!(!json.contains("secret-access") && !json.contains("secret-refresh"), "tokens must never be sent to the UI");
+    }
+
+    #[tokio::test]
+    async fn an_installed_update_waits_for_a_restart() {
+        let (svc, _rec, _dir) = service();
+        assert!(svc.install_update().await.unwrap_err().contains("no update"), "nothing found yet");
+        let release = ReleaseInfo { version: "99.0.0".into(), url: "u".into(), notes: String::new(), published_at: None, assets: Vec::new() };
+        *svc.updates.lock().await = Updates { latest: Some(release), installed: None };
+        assert!(svc.install_update().await.unwrap_err().contains("no update"), "no files for this platform: download page only");
+        svc.updates.lock().await.installed = Some("99.0.0".into());
+        let status = svc.install_update().await.unwrap();
+        assert!(status.ready && status.check.update_available);
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!((&json["latest"]["version"], &json["ready"], &json["updateAvailable"]), (&"99.0.0".into(), &true.into(), &true.into()));
     }
 
     #[test]

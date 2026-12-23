@@ -1,8 +1,10 @@
-# After CI has passed on main (tests and both builds), never before: if the
-# version in Cargo.toml has no release yet, build the portable Windows (zip)
-# and Linux (tar.gz) apps from the commit CI tested and publish GitHub Release
-# v<version> with checksums and the matching CHANGELOG section as notes.
-# A manual run ("Run workflow") releases the current main without waiting.
+# After CI has passed on main: if the version in Cargo.toml has no release yet,
+# publish GitHub Release v<version> with the archives that CI run built and
+# tested, checksums, signatures (for the in-app updater) and the matching
+# CHANGELOG section as notes. Nothing is built again.
+# A manual run ("Run workflow") does the same for the last CI run on main.
+#
+# Needs the repository secret UPDATE_SIGNING_KEY (see scripts/sign-release.mjs).
 name: Release
 
 on:
@@ -12,12 +14,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
-env:
-  # The commit CI tested (manual runs: the commit they were started on).
-  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-
 permissions:
   contents: write
+  actions: read # download CI's archives
 
 concurrency:
   group: release
@@ -25,130 +24,75 @@ concurrency:
 
 jobs:
   # Releases follow the version in Cargo.toml: v<version> is published once.
-  version:
-    name: Check version
+  publish:
+    name: Publish GitHub release
     # Only after a successful CI run for a push to main.
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-24.04
-    outputs:
-      version: ${{ steps.v.outputs.version }}
-      released: ${{ steps.v.outputs.released }}
-      notes: ${{ steps.v.outputs.notes }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
+      - name: Find the CI run
+        id: ci
+        env:
+          RUN: ${{ github.event.workflow_run.id }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ -z "$RUN" ]; then
+            read -r RUN SHA < <(gh run list --workflow CI --branch main --event push --status success --limit 1 --json databaseId,headSha --jq '.[0] | "\(.databaseId) \(.headSha)"')
+          fi
+          [ -n "$RUN" ] && [ "$RUN" != null ] || { echo "::error::No successful CI run on main"; exit 1; }
+          { echo "run=$RUN"; echo "sha=$SHA"; } >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.SHA }}
-      - id: v
+          ref: ${{ steps.ci.outputs.sha }}
+      - name: Check version
+        id: v
         env:
-          GH_TOKEN: ${{ github.token }}
+          SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
-          v=$(grep -m1 -E '^version = "' Cargo.toml | sed -E 's/^version = "(.*)"/\1/')
+          v=$(scripts/version.sh)
           echo "version=$v" >> "$GITHUB_OUTPUT"
           if gh release view "v$v" > /dev/null 2>&1; then
             echo "released=true" >> "$GITHUB_OUTPUT"
             echo "v$v is already released; bump the version (scripts/bump-version.sh) to publish a new one."
+          elif [ -z "$SIGNING_KEY" ]; then
+            echo "::error::The repository secret UPDATE_SIGNING_KEY is missing; the app could not install this release (see scripts/sign-release.mjs)."
+            exit 1
           else
             echo "released=false" >> "$GITHUB_OUTPUT"
           fi
-          {
-            echo "notes<<NOTES_EOF"
-            awk -v v="$v" 'index($0, "## [" v "]") == 1 {f=1; next} /^## \[/ {if (f) exit} f' CHANGELOG.md
-            echo "NOTES_EOF"
-          } >> "$GITHUB_OUTPUT"
-
-  windows:
-    name: Build (Windows)
-    needs: version
-    if: needs.version.outputs.released == 'false'
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
+      - name: Get the archives CI built
+        if: steps.v.outputs.released == 'false'
+        uses: actions/download-artifact@v8
         with:
-          ref: ${{ env.SHA }}
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Install NASM (aws-lc-rs on Windows)
-        shell: pwsh
-        run: |
-          choco install nasm --no-progress -y
-          Add-Content $env:GITHUB_PATH "C:\Program Files\NASM"
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: apps/desktop/.node-version
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
-      - name: Build app (portable)
-        working-directory: apps/desktop
-        run: |
-          npm ci
-          npx tauri build
-      - name: Package portable zip
-        shell: pwsh
-        run: ./scripts/package-portable.ps1 -Version ${{ needs.version.outputs.version }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: windows
-          path: dist-portable/*.zip*
-          if-no-files-found: error
-
-  linux:
-    name: Build (Linux)
-    needs: version
-    if: needs.version.outputs.released == 'false'
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ env.SHA }}
-      - name: Tauri system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: apps/desktop/.node-version
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
-      - name: Build app (portable)
-        working-directory: apps/desktop
-        run: |
-          npm ci
-          npx tauri build
-      - name: Package portable tarball
-        run: scripts/package-portable-linux.sh ${{ needs.version.outputs.version }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: linux
-          path: dist-portable/*.tar.gz*
-          if-no-files-found: error
-
-  publish:
-    name: Publish GitHub release
-    needs: [version, windows, linux]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ env.SHA }}
-      - uses: actions/download-artifact@v8
-        with:
+          run-id: ${{ steps.ci.outputs.run }}
+          github-token: ${{ github.token }}
+          pattern: '*-portable'
           path: dist
           merge-multiple: true
-      - name: Create release
+      - name: Verify and sign
+        if: steps.v.outputs.released == 'false'
         env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.version.outputs.version }}
-          NOTES: ${{ needs.version.outputs.notes }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          cd dist
+          for f in *.sha256; do tr -d '\r' < "$f" | sha256sum -c -; done
+          node ../scripts/sign-release.mjs *.sha256
+          ls -l
+      - name: Create release
+        if: steps.v.outputs.released == 'false'
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+          SHA: ${{ steps.ci.outputs.sha }}
         run: |
           {
-            printf '%s\n\n' "$NOTES"
+            awk -v v="$VERSION" 'index($0, "## [" v "]") == 1 {f=1; next} /^## \[/ {if (f) exit} f' CHANGELOG.md
             echo "### Downloads"
             echo "- **Windows:** \`cTrader-Copier-$VERSION-portable-windows-x64.zip\`. Extract and run \`cTrader Copier.exe\`."
             echo "- **Linux / WSL:** \`cTrader-Copier-$VERSION-portable-linux-x64.tar.gz\`. Extract and run \`./ctrader-copier\` (needs WebKitGTK 4.1)."
             echo
-            echo "Each archive has a README and a \`.sha256\` checksum. The copier starts in dry run; live copying needs \"Go live\" and the master login."
+            echo "The app (0.5.0 or later) installs new versions itself; the \`.sha256\` and \`.sig\` files are for that. The copier starts in dry run; live copying needs \"Go live\" and a confirmation."
           } > notes.md
-          ls -l dist
           gh release create "v$VERSION" dist/* --title "cTrader Copier v$VERSION" --notes-file notes.md --target "$SHA"

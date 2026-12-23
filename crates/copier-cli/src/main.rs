@@ -158,7 +158,7 @@ async fn login(data_dir: &std::path::Path) -> Result<()> {
     let token = auth::exchange_code(&http, &creds, &code).await.context("exchanging the authorization code failed")?;
     let store = TokenStore::new(data_dir);
     store.save(&token)?;
-    println!("\n✔ Signed in. Token saved to {}", store.path().display());
+    println!("\n✔ Signed in. Token saved to {}", store.location());
 
     // Show what we got access to right away.
     let (client, _events) = connect_app(Environment::Demo, &creds).await?;

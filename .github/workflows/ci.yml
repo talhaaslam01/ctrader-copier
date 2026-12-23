@@ -1,10 +1,18 @@
-# Tests on every push and pull request, plus portable Windows and Linux
-# builds (no publishing). Nothing here talks to cTrader.
+# Tests plus portable Windows and Linux builds. Nothing here talks to cTrader.
+#
+# Runs on main (what gets released), on pull requests, and on demand:
+#   gh workflow run CI --ref <branch>
+# Pushing a feature branch runs nothing; test locally (see CLAUDE.md).
+# release.yml publishes the archives built here, so a release builds only once.
 name: CI
 
 on:
   push:
+    branches: [main]
+    paths-ignore: ['**/*.md', 'docs/**', 'LICENSE']
   pull_request:
+    paths-ignore: ['**/*.md', 'docs/**', 'LICENSE']
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -81,7 +89,7 @@ jobs:
           npm ci
           npx tauri build
       - name: Package portable tarball
-        run: scripts/package-portable-linux.sh ci-${{ github.run_number }}
+        run: scripts/package-portable-linux.sh "$(scripts/version.sh)"
       - name: Upload portable build
         uses: actions/upload-artifact@v7
         with:
@@ -117,9 +125,13 @@ jobs:
         working-directory: apps/desktop
         run: npx tauri build
 
+      # The Credential Manager and update code only fully run here.
+      - name: Windows tests
+        run: cargo test --release -p copier-core --lib -- secrets self_update
+
       - name: Package portable zip
-        shell: pwsh
-        run: ./scripts/package-portable.ps1 -Version ci-${{ github.run_number }}
+        shell: bash
+        run: pwsh ./scripts/package-portable.ps1 -Version "$(scripts/version.sh)"
 
       - name: Upload portable build
         uses: actions/upload-artifact@v7

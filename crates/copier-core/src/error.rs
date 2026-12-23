@@ -60,6 +60,9 @@ pub enum Error {
 
     #[error("configuration error: {0}")]
     Config(String),
+
+    #[error("update: {0}")]
+    Update(String),
 }
 
 impl Error {

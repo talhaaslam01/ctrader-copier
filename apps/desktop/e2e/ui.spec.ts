@@ -1,7 +1,15 @@
 import { expect, test, type Page } from '@playwright/test';
 
 const dir = process.env.SCREENSHOT_DIR ?? 'test-results/screens';
-const shot = (page: Page, name: string) => page.screenshot({ path: `${dir}/${name}.png`, fullPage: true });
+/** The whole page: it scrolls inside the window, so make the window tall enough. */
+async function shot(page: Page, name: string) {
+  const size = page.viewportSize()!;
+  const height = await page.getByTestId('page-scroll').evaluate((el) => el.scrollHeight + window.innerHeight - el.clientHeight);
+  await page.setViewportSize({ width: size.width, height: Math.max(size.height, height) });
+  await page.waitForTimeout(350); // the navigation animates to the new height
+  await page.screenshot({ path: `${dir}/${name}.png` });
+  await page.setViewportSize(size);
+}
 
 test('every page renders without errors, in dark and light themes', async ({ page }) => {
   const errors: string[] = [];
@@ -62,6 +70,9 @@ test('every page renders without errors, in dark and light themes', async ({ pag
 
   await page.getByText('Settings', { exact: true }).first().click();
   await shot(page, '06-settings-dark');
+  // As the user sees it: the page scrolls below the title bar.
+  await page.getByTestId('page-scroll').evaluate((el) => el.scrollTo(0, 300));
+  await page.screenshot({ path: `${dir}/06b-settings-scrolled-dark.png` });
 
   await page.getByRole('button', { name: /switch to light theme/i }).click();
   await page.getByText('Dashboard', { exact: true }).first().click();

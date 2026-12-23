@@ -5,6 +5,16 @@ released once, when it first reaches `main` (see `scripts/bump-version.sh`).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-24
+
+- One theme: cool greys with the indigo accent. Dark mode is a dark grey instead of near-black; the other palettes are gone.
+- The title bar (minimize, maximize, close) and the scrollbars are part of the app's design. The page scrolls below the title bar.
+- Tray: a dot on the icon shows that copying is on (green: live, amber: dry run), the tooltip says how many sets run, and the menu starts and stops each set. "Go live…" in the menu opens the app's confirmation. The window opens with a short animation.
+- Updates install themselves: new versions are downloaded in the background, checked against a built-in signing key, and used from the next start. The app never restarts on its own; "Restart to update" works once the copier is stopped. Can be turned off in Settings.
+- Windows: the sign-in token and the Open API client secret are kept in the Windows Credential Manager. Existing files are moved there on first start (going back to 0.4.0 then needs a new sign-in). Portable mode (a `data` folder next to the app) keeps files.
+- No dark, empty window at start: it appears once the app has loaded.
+- Opening the app again shows the running window instead of starting a second copy.
+
 ## [0.4.0] - 2026-12-23
 
 - Copy sets: configure several masters, each with its own followers (an account can be in one set). Each set is started, stopped and paused on its own, in dry run or live; the header shows what runs. Older settings files are read as one set. CLI: `copier run --set <master login>`.

@@ -15,10 +15,11 @@ body {
   font-weight: 500;
 }
 .nav-link:hover {
+  background: var(--app-chrome-hover);
   color: var(--mantine-color-text);
 }
 .nav-link[data-active] {
-  background: var(--mantine-color-default-hover);
+  background: var(--app-chrome-hover);
   color: var(--mantine-color-text);
   box-shadow: inset 2px 0 0 var(--mantine-primary-color-filled);
 }
@@ -26,14 +27,13 @@ body {
   color: var(--mantine-primary-color-light-color);
 }
 
-/* Cards use the palette's card color (cream on the default palette). */
 .mantine-Card-root {
   background-color: var(--app-card);
 }
 
 /* Light mode: soft elevation on cards. */
 [data-mantine-color-scheme='light'] .mantine-Card-root {
-  box-shadow: 0 1px 2px rgba(40, 30, 10, 0.06);
+  box-shadow: 0 1px 2px rgba(20, 25, 40, 0.06);
 }
 
 /* Status dots. */
@@ -61,59 +61,6 @@ body {
   color: var(--mantine-color-dimmed);
 }
 
-/* Palette picker. */
-.palette-option {
-  border: 1px solid var(--mantine-color-default-border);
-  border-radius: var(--mantine-radius-md);
-  padding: var(--mantine-spacing-sm);
-  transition: border-color 120ms ease, background-color 120ms ease;
-}
-.palette-option:hover {
-  background: var(--mantine-color-default-hover);
-}
-.palette-option[data-active] {
-  border-color: var(--mantine-primary-color-filled);
-  box-shadow: 0 0 0 1px var(--mantine-primary-color-filled);
-}
-.palette-preview {
-  width: 96px;
-  height: 62px;
-  flex: none;
-  border: 1px solid;
-  border-radius: 8px;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-.palette-preview-card {
-  height: 18px;
-  border: 1px solid;
-  border-radius: 4px;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 6px;
-}
-.palette-preview-card span {
-  height: 4px;
-  border-radius: 2px;
-}
-.palette-preview-row {
-  display: flex;
-  gap: 5px;
-}
-.palette-preview-button {
-  width: 40px;
-  height: 17px;
-  border-radius: 4px;
-}
-.palette-preview-dot {
-  width: 17px;
-  height: 17px;
-  border-radius: 50%;
-}
-
 /* Token expiry panel in Settings. */
 .token-info {
   margin-bottom: var(--mantine-spacing-md);
@@ -121,4 +68,94 @@ body {
   border: 1px solid var(--mantine-color-default-border);
   border-radius: var(--mantine-radius-md);
   background: var(--mantine-color-default-hover);
+}
+
+/* Title bar and navigation share one darker frame around the page. */
+.title-bar,
+.nav-bar {
+  background: var(--app-chrome);
+}
+.title-bar {
+  user-select: none;
+  cursor: default;
+}
+.window-buttons {
+  display: flex;
+  height: 100%;
+}
+.window-button {
+  width: 46px;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: var(--mantine-color-dimmed);
+  transition: background-color 100ms ease;
+}
+.window-button:hover {
+  background: var(--app-chrome-hover);
+  color: var(--mantine-color-text);
+}
+.window-button:focus-visible {
+  outline-offset: -2px;
+}
+.window-button-close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+
+/* The page scrolls inside the frame, not the window. */
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+}
+.app-main {
+  height: 100dvh;
+}
+.app-scroll {
+  height: 100%;
+  overflow-y: auto;
+}
+
+/* Scrollbars in the app's colors (WebView2 and WebKit). */
+::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--app-scrollbar) content-box;
+  border: 3px solid transparent;
+  border-radius: 6px;
+  min-height: 40px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--app-scrollbar-hover);
+}
+.mantine-ScrollArea-thumb {
+  background-color: var(--app-scrollbar);
+}
+.mantine-ScrollArea-thumb:hover {
+  background-color: var(--app-scrollbar-hover);
+}
+
+/* Opening from the tray, or for the first time. */
+.window-opening {
+  animation: window-open 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes window-open {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .window-opening,
+  .dot-pulse {
+    animation: none;
+  }
 }

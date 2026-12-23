@@ -21,14 +21,13 @@ import { IconCheck, IconKey, IconLogin, IconLogout } from '@tabler/icons-react';
 import { useInterval } from '@mantine/hooks';
 import { useEffect, useState } from 'react';
 import { errorMessage } from '../api/backend';
-import type { CredentialsInfo, TokenStatus } from '../api/types';
+import type { CredentialsInfo, SecretStorage, TokenStatus } from '../api/types';
 import { tokenExpiry } from '../lib/format';
 import { type AlertPrefs, chime, loadAlertPrefs, saveAlertPrefs } from '../lib/alerts';
 import { useUpdate } from '../state/update';
 import { InfoNote } from '../components/InfoNote';
 import { PageHeader } from '../components/PageHeader';
 import { CardSkeleton } from '../components/Skeletons';
-import { PalettePicker } from '../components/PalettePicker';
 import { useCopier } from '../state/CopierContext';
 
 function CredentialsCard({ info, onSaved }: { info: CredentialsInfo; onSaved(): void }) {
@@ -319,15 +318,9 @@ function AppearanceCard() {
   const { colorScheme, setColorScheme } = useMantineColorScheme();
   return (
     <Card>
-      <Title order={4} mb={4}>
+      <Title order={4} mb="md">
         Appearance
       </Title>
-      <Text size="sm" c="dimmed" mb="md">
-        Theme and colors are saved on this computer.
-      </Text>
-      <Text size="sm" fw={500} mb={6}>
-        Theme
-      </Text>
       <SegmentedControl
         maw={480}
         value={colorScheme}
@@ -337,52 +330,79 @@ function AppearanceCard() {
           { value: 'light', label: 'Light' },
           { value: 'auto', label: 'Follow system' },
         ]}
-        mb="lg"
+        aria-label="Theme"
       />
-      <Text size="sm" fw={500} mb={6}>
-        Color palette
-      </Text>
-      <PalettePicker />
     </Card>
   );
 }
 
-function AboutCard({ dataDir }: { dataDir: string }) {
-  const { current, result, checking, error, check, download } = useUpdate();
+function AboutCard({ dataDir, secretStorage }: { dataDir: string; secretStorage: SecretStorage }) {
+  const { summary } = useCopier();
+  const { current, result, checking, installing, error, auto, setAuto, check, install, restart, download } = useUpdate();
+  const latest = result?.updateAvailable ? result.latest : null;
+  const active = summary.running + summary.busy > 0;
   return (
     <Card>
-      <Group justify="space-between" mb={4}>
+      <Group justify="space-between" mb="md">
         <Title order={4}>About & updates</Title>
         <Text size="sm" c="dimmed" className="tabular">
           Version {current ?? '…'}
         </Text>
       </Group>
-      <Text size="sm" c="dimmed" mb="md">
-        The app checks for a new release once a day.
-      </Text>
+      <Switch
+        label="Install updates automatically"
+        description="Checks once a day and installs new versions in the background. They are used from the next start; the app never restarts on its own."
+        checked={auto}
+        onChange={(e) => setAuto(e.currentTarget.checked)}
+        mb="md"
+      />
       <Group mb="sm">
-        <Button variant="default" onClick={() => void check()} loading={checking}>
+        <Button variant="default" onClick={() => void check()} loading={checking} disabled={installing}>
           Check for updates
         </Button>
-        {result?.updateAvailable && result.latest && <Button onClick={download}>Download v{result.latest.version}</Button>}
+        {latest &&
+          (result!.ready ? (
+            <Button onClick={() => void restart()} disabled={active}>
+              Restart to update
+            </Button>
+          ) : result!.installable ? (
+            <Button onClick={() => void install()} loading={installing}>
+              Install v{latest.version}
+            </Button>
+          ) : (
+            <Button onClick={download}>Download v{latest.version}</Button>
+          ))}
       </Group>
-      {error && (
-        <Text size="sm" c="red" mb="sm">
-          {error}
+      {latest && result!.ready && (
+        <Text size="sm" mb="sm" data-testid="update-ready">
+          v{latest.version} is installed.{' '}
+          {active ? 'Stop the copier to restart now, or it is used the next time you open the app.' : 'Restart to use it now, or it is used the next time you open the app.'}
         </Text>
+      )}
+      {error && (
+        <Group gap="xs" mb="sm">
+          <Text size="sm" c="red">
+            {error}
+          </Text>
+          {latest && !result!.ready && (
+            <Button variant="subtle" size="xs" onClick={download}>
+              Open the download page
+            </Button>
+          )}
+        </Group>
       )}
       {result && !result.updateAvailable && (
         <Text size="sm" c="green" mb="sm" data-testid="up-to-date">
           You're on the latest version.
         </Text>
       )}
-      {result?.updateAvailable && result.latest && (
+      {latest && (
         <div className="token-info" data-testid="update-notes">
           <Text size="sm" fw={500} mb={4}>
-            What's new in v{result.latest.version}
+            What's new in v{latest.version}
           </Text>
           <Text size="sm" c="dimmed" style={{ whiteSpace: 'pre-wrap' }}>
-            {result.latest.notes || 'See the release page for details.'}
+            {latest.notes || 'See the release page for details.'}
           </Text>
         </div>
       )}
@@ -390,7 +410,9 @@ function AboutCard({ dataDir }: { dataDir: string }) {
         Data folder
       </Text>
       <Text size="xs" c="dimmed">
-        Token, settings (<Code>copier.toml</Code>), activity log and logs are stored in:
+        {secretStorage === 'keychain'
+          ? 'Your sign-in and client secret are in the Windows Credential Manager. Settings (copier.toml), activity log and trade history are stored in:'
+          : 'Sign-in, settings (copier.toml), activity log and trade history are stored in:'}
       </Text>
       <Code block mt="xs">
         {dataDir}
@@ -420,7 +442,7 @@ export function Settings() {
         <SignInCard signedIn={overview.signedIn} token={overview.token} canSignIn={overview.credentials.source !== 'none'} onChanged={refreshOverview} />
         <AlertsCard />
         <AppearanceCard />
-        <AboutCard dataDir={overview.dataDir} />
+        <AboutCard dataDir={overview.dataDir} secretStorage={overview.secretStorage} />
       </Stack>
     </>
   );

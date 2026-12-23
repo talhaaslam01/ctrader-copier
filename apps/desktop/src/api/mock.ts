@@ -32,6 +32,8 @@ export interface MockOptions {
   tokenDaysLeft?: number;
   /** Whether a tray icon is shown (default true). */
   trayAvailable?: boolean;
+  /** Whether the app can install the update itself (default true). */
+  updateInstallable?: boolean;
 }
 
 const MASTER = 5100001;
@@ -248,6 +250,10 @@ export type MockBackend = Backend & {
   emitActivity(event: EngineEvent): void;
   /** Test hook: pushes live balances as the account monitor would. */
   emitAccountsLive(live: AccountLive[]): void;
+  /** Test hook: chooses "Go live…" in the tray menu. */
+  emitGoLive(master: number): void;
+  /** Times the app was asked to restart. */
+  readonly restarts: number[];
 };
 
 export function createMockBackend(opts: MockOptions = {}): MockBackend {
@@ -354,6 +360,10 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
   const sentNotifications: { title: string; body: string }[] = [];
   const openedUrls: string[] = [];
   let autostart = false;
+  let updateReady = false;
+  const restarts: number[] = [];
+  let maximized = false;
+  const maximizedHandlers = new Set<(maximized: boolean) => void>();
   return {
     isDemo: true,
     sentNotifications,
@@ -363,9 +373,39 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
     async appVersion() {
       return '0.1.0';
     },
+    emitGoLive: (master: number) => listeners.forEach((l) => l.goLive?.(master)),
+    restarts,
+    async installUpdate() {
+      await delay(300);
+      updateReady = true;
+      return this.checkForUpdate();
+    },
+    async restart() {
+      if (anyRunning()) throw 'stop the copier before restarting';
+      restarts.push(Date.now());
+    },
+    async uiReady() {},
+    async onWindowShown() {
+      return () => {};
+    },
+    window: {
+      async minimize() {},
+      async toggleMaximize() {
+        maximized = !maximized;
+        maximizedHandlers.forEach((h) => h(maximized));
+      },
+      async close() {},
+      async onMaximizedChange(handler) {
+        maximizedHandlers.add(handler);
+        handler(maximized);
+        return () => maximizedHandlers.delete(handler);
+      },
+    },
     async checkForUpdate() {
       await delay(200);
       return {
+        installable: opts.updateInstallable ?? true,
+        ready: updateReady,
         current: '0.1.0',
         latest: {
           version: '0.2.0',
@@ -399,7 +439,7 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
     async overview() {
       await delay(40);
       const token = signedIn ? { expiresAtMs: tokenExpiresAtMs, renewWithinDays: 7 } : null;
-      return { dataDir: '~/.local/share/ctrader-copier (demo)', credentials, signedIn, token, settings, statuses: (settings?.sets ?? []).map((s) => statusOf(s.master)) };
+      return { dataDir: '~/.local/share/ctrader-copier (demo)', secretStorage: 'keychain', credentials, signedIn, token, settings, statuses: (settings?.sets ?? []).map((s) => statusOf(s.master)) };
     },
     async credentials() {
       return credentials;

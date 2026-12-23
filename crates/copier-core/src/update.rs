@@ -25,6 +25,14 @@ impl std::fmt::Display for Version {
     }
 }
 
+/// A file attached to a release.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ReleaseAsset {
+    pub name: String,
+    #[serde(rename = "browser_download_url")]
+    pub url: String,
+}
+
 /// The latest published release.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,6 +41,9 @@ pub struct ReleaseInfo {
     pub url: String,
     pub notes: String,
     pub published_at: Option<String>,
+    /// Downloads (not needed by the UI).
+    #[serde(skip)]
+    pub assets: Vec<ReleaseAsset>,
 }
 
 /// Result of an update check.
@@ -56,6 +67,8 @@ struct GithubRelease {
     draft: bool,
     #[serde(default)]
     prerelease: bool,
+    #[serde(default)]
+    assets: Vec<ReleaseAsset>,
 }
 
 /// Parses `GET /repos/{repo}/releases/latest`; drafts and pre-releases are ignored.
@@ -65,7 +78,7 @@ pub fn parse_latest_release(json: &str) -> Result<Option<ReleaseInfo>> {
         return Ok(None);
     }
     let Some(v) = Version::parse(&r.tag_name) else { return Ok(None) };
-    Ok(Some(ReleaseInfo { version: v.to_string(), url: r.html_url, notes: r.body.unwrap_or_default(), published_at: r.published_at }))
+    Ok(Some(ReleaseInfo { version: v.to_string(), url: r.html_url, notes: r.body.unwrap_or_default(), published_at: r.published_at, assets: r.assets }))
 }
 
 /// Compares the running version with the latest release.
@@ -112,9 +125,10 @@ mod tests {
 
     #[test]
     fn parses_github_release_payload() {
-        let json = r#"{"tag_name":"v0.2.0","html_url":"https://github.com/o/r/releases/tag/v0.2.0","body":"- Pending orders","published_at":"2026-12-21T10:00:00Z","draft":false,"prerelease":false,"assets":[]}"#;
+        let json = r#"{"tag_name":"v0.2.0","html_url":"https://github.com/o/r/releases/tag/v0.2.0","body":"- Pending orders","published_at":"2026-12-21T10:00:00Z","draft":false,"prerelease":false,"assets":[{"name":"a.zip","browser_download_url":"https://example.com/a.zip","size":3}]}"#;
         let r = parse_latest_release(json).unwrap().unwrap();
         assert_eq!((r.version.as_str(), r.notes.as_str()), ("0.2.0", "- Pending orders"));
+        assert_eq!(r.assets, vec![ReleaseAsset { name: "a.zip".into(), url: "https://example.com/a.zip".into() }]);
         let pre = json.replace(r#""prerelease":false"#, r#""prerelease":true"#);
         assert_eq!(parse_latest_release(&pre).unwrap(), None);
         assert!(parse_latest_release("not json").is_err());
@@ -122,7 +136,7 @@ mod tests {
 
     #[test]
     fn compares_current_with_latest() {
-        let rel = |v: &str| Some(ReleaseInfo { version: v.into(), url: String::new(), notes: String::new(), published_at: None });
+        let rel = |v: &str| Some(ReleaseInfo { version: v.into(), url: String::new(), notes: String::new(), published_at: None, assets: Vec::new() });
         assert!(compare("0.1.0", rel("0.2.0")).update_available);
         assert!(!compare("0.2.0", rel("0.2.0")).update_available);
         assert!(!compare("0.3.0", rel("0.2.0")).update_available, "running a newer build than released");

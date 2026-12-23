@@ -1,12 +1,14 @@
 import { AppShell, Badge, Box, Group, MantineProvider, NavLink, ScrollArea, Stack, Text, useComputedColorScheme } from '@mantine/core';
 import { Notifications } from '@mantine/notifications';
 import { IconActivity, IconChartCandle, IconHistory, IconLayoutDashboard, IconSettings, IconUsersGroup } from '@tabler/icons-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Backend } from './api/backend';
 import { AlertsListener } from './components/AlertsListener';
 import { AppLogo } from './components/AppLogo';
 import { ColorSchemeToggle } from './components/ColorSchemeToggle';
 import { StatusBadge } from './components/StatusBadge';
+import { WindowButtons } from './components/WindowButtons';
+import { cssVariablesResolver } from './colors';
 import { NavContext, type Page } from './nav';
 import { Activity } from './pages/Activity';
 import { Dashboard } from './pages/Dashboard';
@@ -15,10 +17,8 @@ import { History } from './pages/History';
 import { Positions } from './pages/Positions';
 import { Settings } from './pages/Settings';
 import { CopierProvider, useCopier } from './state/CopierContext';
-import { paletteColors, paletteResolver } from './palettes';
-import { PaletteProvider, usePalette, usePaletteState } from './state/palette';
 import { UpdateProvider, useUpdate } from './state/update';
-import { buildTheme } from './theme';
+import { theme } from './theme';
 
 const PAGES: { id: Page; label: string; icon: typeof IconActivity }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: IconLayoutDashboard },
@@ -29,34 +29,66 @@ const PAGES: { id: Page; label: string; icon: typeof IconActivity }[] = [
   { id: 'settings', label: 'Settings', icon: IconSettings },
 ];
 
-/** Remembers the page background so boot.js can paint it before the app loads (no white flash). */
+const HEADER = 48;
+
+/** Remembers the theme so boot.js can paint its background before the app loads. */
 function BootColors() {
   const scheme = useComputedColorScheme('dark');
-  const { palette } = usePalette();
   useEffect(() => {
     try {
-      window.localStorage.setItem('copier.boot', JSON.stringify({ scheme, bg: paletteColors(palette)[scheme].page }));
+      window.localStorage.setItem('copier.boot', JSON.stringify({ scheme }));
     } catch {
       // storage unavailable: boot.js falls back to the dark default
     }
-  }, [scheme, palette]);
+  }, [scheme]);
   return null;
+}
+
+/** Plays the opening animation (the window was hidden, e.g. in the tray). */
+function playOpening() {
+  const root = document.getElementById('root');
+  if (!root) return;
+  root.classList.remove('window-opening');
+  void root.offsetWidth; // restart the animation if it is still running
+  root.classList.add('window-opening');
 }
 
 function Shell() {
   const [page, setPage] = useState<Page>('dashboard');
-  const { backend, snapshot } = useCopier();
+  const { backend, snapshot, goLiveRequest } = useCopier();
   const update = useUpdate();
   const counts: Partial<Record<Page, number>> = { positions: snapshot.master.length || undefined };
 
+  // Shell has rendered: show the window (it starts hidden).
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void (async () => {
+      const unsubscribe = await backend.onWindowShown(playOpening);
+      if (gone) unsubscribe();
+      else stop = unsubscribe;
+      await backend.uiReady();
+    })();
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  }, [backend]);
+
+  // "Go live…" in the tray: the dashboard's set card asks for confirmation.
+  useEffect(() => {
+    if (goLiveRequest !== null) setPage('dashboard');
+  }, [goLiveRequest]);
+
   return (
     <NavContext.Provider value={setPage}>
-      <AppShell header={{ height: 56 }} navbar={{ width: 236, breakpoint: 0 }} padding="xl">
-        <AppShell.Header>
-          <Group h="100%" px="md" justify="space-between" wrap="nowrap">
+      <AppShell header={{ height: HEADER }} navbar={{ width: 236, breakpoint: 0 }} padding={0}>
+        {/* Also the window's title bar: drag to move, double-click to maximize. Above dialogs, so the window can always be moved and closed. */}
+        <AppShell.Header className="title-bar" zIndex={400} data-tauri-drag-region="deep">
+          <Group h="100%" pl="md" justify="space-between" wrap="nowrap">
             <Group gap={10} wrap="nowrap">
-              <AppLogo size={26} />
-              <Text fw={600} size="lg">
+              <AppLogo size={24} />
+              <Text fw={600} size="md">
                 cTrader Copier
               </Text>
               {backend.isDemo && (
@@ -65,14 +97,15 @@ function Shell() {
                 </Badge>
               )}
             </Group>
-            <Group gap="xs" wrap="nowrap">
+            <Group gap="xs" h="100%" wrap="nowrap">
               <StatusBadge />
               <ColorSchemeToggle />
+              <WindowButtons controls={backend.window} />
             </Group>
           </Group>
         </AppShell.Header>
 
-        <AppShell.Navbar p="sm">
+        <AppShell.Navbar p="sm" className="nav-bar">
           <AppShell.Section grow component={ScrollArea}>
             <Stack gap={2}>
               {PAGES.map((p) => (
@@ -98,7 +131,7 @@ function Shell() {
             <Stack gap={4} px="sm" py="xs">
               {update.result?.updateAvailable && update.result.latest && (
                 <Badge color="brand" variant="light" style={{ cursor: 'pointer' }} onClick={() => setPage('settings')} data-testid="update-badge">
-                  Update available · v{update.result.latest.version}
+                  {update.result.ready ? 'Restart to update' : update.installing ? 'Updating' : 'Update available'} · v{update.result.latest.version}
                 </Badge>
               )}
               <Text size="xs" c="dimmed">
@@ -108,14 +141,17 @@ function Shell() {
           </AppShell.Section>
         </AppShell.Navbar>
 
-        <AppShell.Main>
-          <Box maw={1200} mx="auto">
-            {page === 'dashboard' && <Dashboard />}
-            {page === 'followers' && <Followers />}
-            {page === 'positions' && <Positions />}
-            {page === 'history' && <History />}
-            {page === 'activity' && <Activity />}
-            {page === 'settings' && <Settings />}
+        <AppShell.Main className="app-main">
+          {/* Scrolls below the title bar; a new page starts at the top. */}
+          <Box key={page} className="app-scroll" p="xl" data-testid="page-scroll">
+            <Box maw={1200} mx="auto">
+              {page === 'dashboard' && <Dashboard />}
+              {page === 'followers' && <Followers />}
+              {page === 'positions' && <Positions />}
+              {page === 'history' && <History />}
+              {page === 'activity' && <Activity />}
+              {page === 'settings' && <Settings />}
+            </Box>
           </Box>
         </AppShell.Main>
       </AppShell>
@@ -124,22 +160,16 @@ function Shell() {
 }
 
 export default function App({ backend }: { backend: Backend }) {
-  const paletteState = usePaletteState();
-  const { palette } = paletteState;
-  const theme = useMemo(() => buildTheme(palette), [palette]);
-  const resolver = useMemo(() => paletteResolver(palette), [palette]);
   return (
-    <PaletteProvider value={paletteState}>
-      <MantineProvider theme={theme} cssVariablesResolver={resolver} defaultColorScheme="dark">
-        <BootColors />
-        <Notifications position="bottom-right" />
-        <CopierProvider backend={backend}>
-          <UpdateProvider backend={backend}>
-            <AlertsListener />
-            <Shell />
-          </UpdateProvider>
-        </CopierProvider>
-      </MantineProvider>
-    </PaletteProvider>
+    <MantineProvider theme={theme} cssVariablesResolver={cssVariablesResolver} defaultColorScheme="dark">
+      <BootColors />
+      <Notifications position="bottom-right" />
+      <CopierProvider backend={backend}>
+        <UpdateProvider backend={backend}>
+          <AlertsListener />
+          <Shell />
+        </UpdateProvider>
+      </CopierProvider>
+    </MantineProvider>
   );
 }

@@ -4,7 +4,7 @@ use copier_core::engine::settings::CopierSettings;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::service::{AccountSummary, ActivityEntry, CopierService, CopierStatus, CredentialsInfo, CredentialsInput, Overview};
+use crate::service::{AccountSummary, ActivityEntry, CopierService, CopierStatus, CredentialsInfo, CredentialsInput, Overview, UpdateStatus};
 
 type Res<T> = Result<T, String>;
 
@@ -19,15 +19,18 @@ pub fn credentials(svc: State<'_, CopierService>) -> CredentialsInfo {
 }
 
 #[tauri::command]
-pub fn save_credentials(svc: State<'_, CopierService>, input: CredentialsInput) -> Res<()> {
-    svc.save_credentials(input)
+pub fn save_credentials(app: AppHandle, svc: State<'_, CopierService>, input: CredentialsInput) -> Res<()> {
+    svc.save_credentials(input)?;
+    crate::tray::refresh(&app);
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn sign_in(app: AppHandle, svc: State<'_, CopierService>) -> Res<usize> {
     let svc = svc.inner().clone();
-    svc.sign_in(|url| app.opener().open_url(url, None::<&str>).map_err(|e| format!("could not open the browser: {e}")))
-        .await
+    let accounts = svc.sign_in(|url| app.opener().open_url(url, None::<&str>).map_err(|e| format!("could not open the browser: {e}"))).await?;
+    crate::tray::refresh(&app);
+    Ok(accounts)
 }
 
 #[tauri::command]
@@ -41,8 +44,10 @@ pub fn cancel_sign_in(svc: State<'_, CopierService>) {
 }
 
 #[tauri::command]
-pub fn sign_out(svc: State<'_, CopierService>) -> Res<()> {
-    svc.sign_out()
+pub fn sign_out(app: AppHandle, svc: State<'_, CopierService>) -> Res<()> {
+    svc.sign_out()?;
+    crate::tray::refresh(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -56,8 +61,10 @@ pub fn settings(svc: State<'_, CopierService>) -> Res<Option<CopierSettings>> {
 }
 
 #[tauri::command]
-pub fn save_settings(svc: State<'_, CopierService>, settings: CopierSettings) -> Res<()> {
-    svc.save_settings(settings)
+pub fn save_settings(app: AppHandle, svc: State<'_, CopierService>, settings: CopierSettings) -> Res<()> {
+    svc.save_settings(settings)?;
+    crate::tray::refresh(&app); // set names
+    Ok(())
 }
 
 /// Starts one copy set (by its master's login), in dry run unless `live`.
@@ -72,8 +79,31 @@ pub fn app_version() -> &'static str {
 }
 
 #[tauri::command]
-pub async fn check_for_update(svc: State<'_, CopierService>) -> Res<copier_core::update::UpdateCheck> {
+pub async fn check_for_update(svc: State<'_, CopierService>) -> Res<UpdateStatus> {
     svc.inner().clone().check_for_update().await
+}
+
+/// Downloads, verifies and installs the release found by the last check. It
+/// is used from the next start; nothing is interrupted.
+#[tauri::command]
+pub async fn install_update(svc: State<'_, CopierService>) -> Res<UpdateStatus> {
+    svc.inner().clone().install_update().await
+}
+
+/// Restarts into an installed update. Refused while a copy set runs.
+#[tauri::command]
+pub fn restart_app(app: AppHandle, svc: State<'_, CopierService>) -> Res<()> {
+    if svc.any_running() {
+        return Err("stop the copier before restarting".into());
+    }
+    app.request_restart();
+    Ok(())
+}
+
+/// The UI has rendered: the window can be shown.
+#[tauri::command]
+pub fn ui_ready(app: AppHandle) {
+    crate::reveal(&app);
 }
 
 /// Whether closing the window keeps the app running in the tray.

@@ -12,6 +12,8 @@ pub mod error;
 pub mod history;
 pub mod messages;
 pub mod proto;
+pub mod secrets;
+pub mod self_update;
 pub mod session;
 pub mod trades;
 pub mod update;
