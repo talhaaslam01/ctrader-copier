@@ -23,8 +23,9 @@ describe('palettes meet WCAG AA contrast', () => {
             expect(contrastRatio(v[`--mantine-color-${name}-text`], s.card), name).toBeGreaterThanOrEqual(AA);
           }
         });
-        it(`${scheme}: white text on filled buttons`, () => {
-          expect(contrastRatio('#ffffff', v['--mantine-primary-color-filled'])).toBeGreaterThanOrEqual(AA);
+        it(`${scheme}: text on filled buttons`, () => {
+          expect(contrastRatio(c.buttonText, v['--mantine-primary-color-filled'])).toBeGreaterThanOrEqual(AA);
+          expect(v['--mantine-primary-color-contrast']).toBe(c.buttonText);
           expect(contrastRatio('#ffffff', v['--mantine-color-red-filled'])).toBeGreaterThanOrEqual(AA);
         });
       }

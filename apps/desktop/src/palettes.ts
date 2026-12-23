@@ -15,6 +15,12 @@ interface Pair {
 }
 
 const RADIX = {
+  // Warm cream neutrals (light) and a deeper, near-black warm dark — the
+  // default "Cream · Lavender" look. Tuned from Radix sand, same 12 roles.
+  cream: {
+    light: ['#fffdf8', '#f8f4eb', '#f1ece0', '#e9e3d5', '#e1dac9', '#d8d0bd', '#cbc2ad', '#b5ab94', '#8c8474', '#807868', '#615a4e', '#28241d'],
+    dark: ['#0b0b0a', '#131312', '#1b1a18', '#232220', '#2a2927', '#343330', '#43423e', '#5c5a55', '#6f6d66', '#7c7b74', '#b5b3ad', '#eeeeec'],
+  },
   slate: {
     light: ['#fcfcfd', '#f9f9fb', '#f0f0f3', '#e8e8ec', '#e0e1e6', '#d9d9e0', '#cdced6', '#b9bbc6', '#8b8d98', '#80838d', '#60646c', '#1c2024'],
     dark: ['#111113', '#18191b', '#212225', '#272a2d', '#2e3135', '#363a3f', '#43484e', '#5a6169', '#696e77', '#777b84', '#b0b4ba', '#edeef0'],
@@ -53,7 +59,7 @@ const RADIX = {
   },
 } as const satisfies Record<string, Pair>;
 
-type Gray = 'slate' | 'mauve';
+type Gray = 'cream' | 'slate' | 'mauve';
 type Accent = 'blue' | 'indigo' | 'iris' | 'cyan';
 
 export interface Palette {
@@ -62,18 +68,32 @@ export interface Palette {
   description: string;
   gray: Gray;
   accent: Accent;
-  /** Radix light-scale step (1-based) used for solid buttons; chosen so white text passes AA. */
-  solidStep: 9 | 10 | 11;
+  /** Radix light-scale step (1-based) used for solid buttons. */
+  solidStep: 6 | 7 | 9 | 10 | 11;
+  /** Text on solid buttons (default white); dark text for pastel buttons. */
+  buttonText?: string;
+  /** Card and input background in light mode (default white). */
+  lightCard?: string;
 }
 
 export const PALETTES: readonly Palette[] = [
+  {
+    id: 'cream',
+    name: 'Cream · Lavender',
+    description: 'Creamy warm neutrals and soft pastel lavender; a deep near-black at night.',
+    gray: 'cream',
+    accent: 'iris',
+    solidStep: 6,
+    buttonText: '#272962',
+    lightCard: '#fffdf8',
+  },
   { id: 'indigo', name: 'Slate · Indigo', description: 'Cool greys with a deep indigo accent. Calm and high contrast.', gray: 'slate', accent: 'indigo', solidStep: 9 },
   { id: 'blue', name: 'Slate · Blue', description: 'Cool greys with a classic, brighter blue.', gray: 'slate', accent: 'blue', solidStep: 11 },
   { id: 'iris', name: 'Mauve · Iris', description: 'Slightly warm greys with a violet-blue accent.', gray: 'mauve', accent: 'iris', solidStep: 9 },
   { id: 'cyan', name: 'Slate · Cyan', description: 'Cool greys with a fresh cyan accent, terminal-like.', gray: 'slate', accent: 'cyan', solidStep: 11 },
 ];
 
-export const DEFAULT_PALETTE_ID = 'indigo';
+export const DEFAULT_PALETTE_ID = 'cream';
 
 export function paletteById(id: string | null | undefined): Palette {
   return PALETTES.find((p) => p.id === id) ?? PALETTES.find((p) => p.id === DEFAULT_PALETTE_ID)!;
@@ -87,9 +107,10 @@ export function paletteColors(p: Palette) {
   const solidHover = a.light[Math.min(p.solidStep, 10)];
   return {
     dark: { page: n.dark[0], card: n.dark[1], border: n.dark[5], text: n.dark[11], muted: n.dark[10], placeholder: n.dark[9], accentText: a.dark[10] },
-    light: { page: n.light[1], card: '#ffffff', border: n.light[5], text: n.light[11], muted: n.light[10], placeholder: n.light[8], accentText: a.light[10] },
+    light: { page: n.light[1], card: p.lightCard ?? '#ffffff', border: n.light[5], text: n.light[11], muted: n.light[10], placeholder: n.light[8], accentText: a.light[10] },
     solid,
     solidHover,
+    buttonText: p.buttonText ?? '#ffffff',
   };
 }
 
@@ -144,7 +165,8 @@ export function paletteResolver(p: Palette): CSSVariablesResolver {
       '--mantine-primary-color-light': brand['--mantine-color-brand-light'],
       '--mantine-primary-color-light-hover': brand['--mantine-color-brand-light-hover'],
       '--mantine-primary-color-light-color': brand['--mantine-color-brand-light-color'],
-      '--mantine-primary-color-contrast': '#ffffff',
+      '--mantine-primary-color-contrast': p.buttonText ?? '#ffffff',
+      '--mantine-color-brand-contrast': p.buttonText ?? '#ffffff',
     };
   };
   return () => ({
@@ -156,6 +178,7 @@ export function paletteResolver(p: Palette): CSSVariablesResolver {
       '--mantine-color-dimmed': n.dark[10],
       '--mantine-color-placeholder': n.dark[9],
       '--mantine-color-default': n.dark[1],
+      '--app-card': n.dark[1],
       '--mantine-color-default-hover': n.dark[3],
       '--mantine-color-default-border': n.dark[5],
       '--mantine-color-default-color': n.dark[11],
@@ -166,7 +189,8 @@ export function paletteResolver(p: Palette): CSSVariablesResolver {
       '--mantine-color-text': n.light[11],
       '--mantine-color-dimmed': n.light[10],
       '--mantine-color-placeholder': n.light[8],
-      '--mantine-color-default': '#ffffff',
+      '--mantine-color-default': p.lightCard ?? '#ffffff',
+      '--app-card': p.lightCard ?? '#ffffff',
       '--mantine-color-default-hover': n.light[2],
       '--mantine-color-default-border': n.light[5],
       '--mantine-color-default-color': n.light[11],

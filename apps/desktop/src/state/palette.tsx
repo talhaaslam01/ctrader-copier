@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
 import { DEFAULT_PALETTE_ID, type Palette, paletteById } from '../palettes';
 
-const STORAGE_KEY = 'copier.palette';
+// v2: everyone starts on the new default palette once.
+const STORAGE_KEY = 'copier.palette.v2';
 
 interface PaletteContextValue {
   palette: Palette;

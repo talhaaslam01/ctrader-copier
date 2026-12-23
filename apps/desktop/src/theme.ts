@@ -1,10 +1,21 @@
-import { Badge, Button, Card, createTheme, type MantineThemeOverride, NavLink, Paper, Table, Tooltip } from '@mantine/core';
+import { Badge, Button, Card, createTheme, defaultVariantColorsResolver, type MantineThemeOverride, NavLink, Paper, Table, Tooltip, type VariantColorsResolver } from '@mantine/core';
 import { type Palette, paletteTuples } from './palettes';
+
+/** Filled primary buttons use the palette's button text (dark on pastel palettes). */
+const variantColorResolver: VariantColorsResolver = (input) => {
+  const colors = defaultVariantColorsResolver(input);
+  const primary = !input.color || input.color === 'brand' || input.color === input.theme.primaryColor;
+  if (input.variant === 'filled' && primary) {
+    return { ...colors, color: 'var(--mantine-primary-color-contrast)' };
+  }
+  return colors;
+};
 
 /** Mantine theme for a palette. Colors per scheme come from `paletteResolver`. */
 export function buildTheme(palette: Palette): MantineThemeOverride {
   return createTheme({
     primaryColor: 'brand',
+    variantColorResolver,
     primaryShade: { light: 6, dark: 6 },
     colors: paletteTuples(palette),
     white: '#FFFFFF',
