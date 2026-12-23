@@ -1,14 +1,14 @@
 //! Application logic behind the Tauri commands, kept free of Tauri types so it
 //! can be unit-tested. Events for the UI go through a [`Sink`].
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use copier_core::auth::{self, TokenStore};
 use copier_core::config::{AppCredentials, ENV_CLIENT_ID, ENV_CLIENT_SECRET, ENV_REDIRECT_URI, Environment};
-use copier_core::engine::settings::CopierSettings;
+use copier_core::engine::settings::{CopierSettings, CopySet};
 use copier_core::engine::{Engine, EngineEvent, EngineSetup, EngineSnapshot, FollowerAccount, Mode, runner};
 use copier_core::copy::SymbolSpec;
 use copier_core::history::{History, HistoryQuery};
@@ -38,7 +38,8 @@ pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(600);
 /// Receives state changes for the UI.
 pub trait Sink: Send + Sync + 'static {
     fn activity(&self, entry: &ActivityEntry);
-    fn snapshot(&self, snapshot: &EngineSnapshot);
+    /// Positions of one copy set (by its master's login).
+    fn snapshot(&self, snapshot: &SetSnapshot);
     fn status(&self, status: &CopierStatus);
     /// Live balance and equity from the account monitor.
     fn accounts(&self, _live: &[crate::monitor::AccountLive]) {}
@@ -63,9 +64,12 @@ pub enum RunState {
     Stopping,
 }
 
+/// The run state of one copy set.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CopierStatus {
+    /// The set: its master's login.
+    pub master: i64,
     pub state: RunState,
     pub mode: Option<Mode>,
     /// Why the copier last stopped or failed to start.
@@ -77,9 +81,17 @@ pub struct CopierStatus {
 }
 
 impl CopierStatus {
-    fn stopped(error: Option<String>) -> Self {
-        Self { state: RunState::Stopped, mode: None, error, started_at_ms: None, seq: 0 }
+    fn stopped(master: i64, error: Option<String>) -> Self {
+        Self { master, state: RunState::Stopped, mode: None, error, started_at_ms: None, seq: 0 }
     }
+}
+
+/// The positions one copy set's engine tracks.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSnapshot {
+    pub master: i64,
+    pub snapshot: EngineSnapshot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -128,7 +140,8 @@ pub struct Overview {
     pub signed_in: bool,
     pub token: Option<TokenStatus>,
     pub settings: Option<CopierSettings>,
-    pub status: CopierStatus,
+    /// One per copy set (stopped ones included).
+    pub statuses: Vec<CopierStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -149,24 +162,47 @@ pub struct AccountSummary {
     pub error: Option<String>,
 }
 
-struct State {
+/// One copy set's run.
+struct Run {
     status: CopierStatus,
-    activity: VecDeque<ActivityEntry>,
-    next_id: u64,
     snapshot: EngineSnapshot,
     stop: Option<oneshot::Sender<()>>,
     /// Stop was pressed while starting: stop as soon as the engine runs.
     stop_requested: bool,
     commands: Option<runner::CommandSender>,
+}
+
+impl Run {
+    fn new(master: i64) -> Self {
+        Self { status: CopierStatus::stopped(master, None), snapshot: EngineSnapshot::default(), stop: None, stop_requested: false, commands: None }
+    }
+}
+
+struct State {
+    /// Runs by set (master login).
+    runs: BTreeMap<i64, Run>,
+    /// Status numbers increase across all sets.
+    seq: u64,
+    activity: VecDeque<ActivityEntry>,
+    next_id: u64,
     sign_in: Option<mpsc::Sender<String>>,
 }
 
 impl State {
-    /// Replaces the status, numbered after the previous one.
+    fn run(&mut self, master: i64) -> &mut Run {
+        self.runs.entry(master).or_insert_with(|| Run::new(master))
+    }
+
+    /// Replaces a set's status, numbered after every earlier one.
     fn set_status(&mut self, mut status: CopierStatus) -> CopierStatus {
-        status.seq = self.status.seq + 1;
-        self.status = status.clone();
+        self.seq += 1;
+        status.seq = self.seq;
+        self.run(status.master).status = status.clone();
         status
+    }
+
+    fn status(&self, master: i64) -> CopierStatus {
+        self.runs.get(&master).map_or_else(|| CopierStatus::stopped(master, None), |r| r.status.clone())
     }
 }
 
@@ -197,31 +233,12 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-/// Dry-run unless `live` is requested *and* the master login is typed back.
-pub fn requested_mode(settings: &CopierSettings, live: bool, confirm_login: Option<i64>) -> Res<Mode> {
-    if !live {
-        return Ok(Mode::DryRun);
-    }
-    match confirm_login {
-        Some(login) if login == settings.master => Ok(Mode::Live),
-        _ => Err(format!("live mode not started: type the master login ({}) to confirm", settings.master)),
-    }
-}
 
 impl CopierService {
     pub fn new(data_dir: PathBuf, sink: Arc<dyn Sink>) -> Self {
         let activity = load_activity(&data_dir);
         let next_id = activity.back().map_or(1, |e| e.id + 1);
-        let state = State {
-            status: CopierStatus::stopped(None),
-            activity,
-            next_id,
-            snapshot: EngineSnapshot::default(),
-            stop: None,
-            stop_requested: false,
-            commands: None,
-            sign_in: None,
-        };
+        let state = State { runs: BTreeMap::new(), seq: 0, activity, next_id, sign_in: None };
         Self {
             data_dir,
             sink,
@@ -332,7 +349,7 @@ impl CopierService {
     }
 
     pub fn sign_out(&self) -> Res<()> {
-        if self.status().state != RunState::Stopped {
+        if self.any_running() {
             return Err("stop the copier before signing out".into());
         }
         self.stop_account_monitor();
@@ -397,7 +414,8 @@ impl CopierService {
     /// latency, missed copies) from history.db.
     pub async fn trade_history(&self, query: TradeHistoryQuery) -> Res<TradeHistory> {
         let settings = self.settings()?.ok_or("set up the master and followers first")?;
-        let mut scope: Vec<(i64, bool)> = std::iter::once((settings.master, false)).chain(settings.followers.iter().map(|f| (f.login, true))).collect();
+        // Every set: its master, then its followers.
+        let mut scope: Vec<(i64, bool)> = settings.sets.iter().flat_map(|set| set.logins().map(move |l| (l, l != set.master))).collect();
         if let Some(login) = query.account {
             scope.retain(|(l, _)| *l == login);
         }
@@ -422,7 +440,7 @@ impl CopierService {
         });
         let (mut copies, mut skips) = records.unwrap_or_default();
         if let Some(login) = query.account
-            && settings.followers.iter().any(|f| f.login == login)
+            && settings.follower(login).is_some()
         {
             copies.retain(|c| c.follower_login == login);
             skips.retain(|s| s.follower_login == login);
@@ -551,18 +569,31 @@ impl CopierService {
             signed_in: self.signed_in(),
             token: self.token_status(),
             settings: self.settings().ok().flatten(),
-            status: self.status(),
+            statuses: self.statuses(),
         }
     }
 
     // ---- copier lifecycle -----------------------------------------------
 
-    pub fn status(&self) -> CopierStatus {
-        self.state.lock().unwrap().status.clone()
+    pub fn status(&self, master: i64) -> CopierStatus {
+        self.state.lock().unwrap().status(master)
     }
 
-    pub fn snapshot(&self) -> EngineSnapshot {
-        self.state.lock().unwrap().snapshot.clone()
+    /// Every configured set's status, plus any set still running that was removed from the settings.
+    pub fn statuses(&self) -> Vec<CopierStatus> {
+        let masters: Vec<i64> = self.settings().ok().flatten().map(|s| s.sets.iter().map(|s| s.master).collect()).unwrap_or_default();
+        let st = self.state.lock().unwrap();
+        let mut out: Vec<CopierStatus> = masters.iter().map(|&m| st.status(m)).collect();
+        out.extend(st.runs.values().filter(|r| !masters.contains(&r.status.master) && r.status.state != RunState::Stopped).map(|r| r.status.clone()));
+        out
+    }
+
+    pub fn any_running(&self) -> bool {
+        self.state.lock().unwrap().runs.values().any(|r| r.status.state != RunState::Stopped)
+    }
+
+    pub fn snapshots(&self) -> Vec<SetSnapshot> {
+        self.state.lock().unwrap().runs.values().map(|r| SetSnapshot { master: r.status.master, snapshot: r.snapshot.clone() }).collect()
     }
 
     pub fn activity(&self) -> Vec<ActivityEntry> {
@@ -589,32 +620,33 @@ impl CopierService {
         self.sink.activity(&entry);
     }
 
-    /// Starts the copier. Dry-run unless `live` and the master login is confirmed.
-    pub async fn start(&self, live: bool, confirm_login: Option<i64>) -> Res<CopierStatus> {
-        let settings = self.settings()?.ok_or("set up the master and followers first")?;
-        let mode = requested_mode(&settings, live, confirm_login)?;
-        {
+    /// Starts one copy set (by its master's login), in dry run unless `live`.
+    pub async fn start(&self, master: i64, live: bool) -> Res<CopierStatus> {
+        let settings = self.settings()?.ok_or("set up a master and its followers first")?;
+        let set = settings.set(master).cloned().ok_or_else(|| format!("there is no copy set with master {master}"))?;
+        let mode = if live { Mode::Live } else { Mode::DryRun };
+        let starting = {
             let mut st = self.state.lock().unwrap();
-            match st.status.state {
+            match st.status(master).state {
                 RunState::Stopped => {}
-                RunState::Stopping => return Err("the copier is still stopping".into()),
-                RunState::Starting | RunState::Running => return Err("the copier is already running".into()),
+                RunState::Stopping => return Err("this set is still stopping".into()),
+                RunState::Starting | RunState::Running => return Err("this set is already running".into()),
             }
-            st.set_status(CopierStatus { state: RunState::Starting, mode: Some(mode), error: None, started_at_ms: None, seq: 0 });
-            st.stop_requested = false;
-        }
-        self.sink.status(&self.status());
+            st.run(master).stop_requested = false;
+            st.set_status(CopierStatus { master, state: RunState::Starting, mode: Some(mode), error: None, started_at_ms: None, seq: 0 })
+        };
+        self.sink.status(&starting);
 
-        match self.launch(settings, mode).await {
-            Ok(()) => Ok(self.mark_running(mode)),
+        match self.launch(set, mode).await {
+            Ok(()) => Ok(self.mark_running(master, mode)),
             Err(e) => {
-                self.set_status(CopierStatus::stopped(Some(e.clone())));
+                self.set_status(CopierStatus::stopped(master, Some(e.clone())));
                 Err(e)
             }
         }
     }
 
-    async fn launch(&self, settings: CopierSettings, mode: Mode) -> Res<()> {
+    async fn launch(&self, settings: CopySet, mode: Mode) -> Res<()> {
         let creds = self.credentials()?;
         let token = session::valid_token(&self.data_dir, &creds).await.map_err(err)?;
         let accounts = session::list_accounts(&creds, &token).await.map_err(err)?;
@@ -654,32 +686,32 @@ impl CopierService {
         let snapshot = engine.snapshot();
         self.with_history(|h| h.reconcile_at_start(&snapshot, &follower_logins, now_ms()));
         let connector = session::SessionConnector { data_dir: self.data_dir.clone(), creds, accounts: resolved.all() };
-        self.run_engine(engine, events, connector);
+        self.run_engine(settings.master, engine, events, connector);
         Ok(())
     }
 
     /// Runs a started engine in the background (reconnecting as needed) and keeps the UI updated.
-    pub fn run_engine(&self, engine: Engine, events: mpsc::UnboundedReceiver<copier_core::ServerEvent>, connector: impl runner::Connector) {
+    pub fn run_engine(&self, master: i64, engine: Engine, events: mpsc::UnboundedReceiver<copier_core::ServerEvent>, connector: impl runner::Connector) {
         let (snap_tx, mut snap_rx) = watch::channel(engine.snapshot());
         let svc = self.clone();
         tokio::spawn(async move {
             loop {
-                let snap = snap_rx.borrow_and_update().clone();
-                svc.state.lock().unwrap().snapshot = snap.clone();
-                svc.sink.snapshot(&snap);
+                let snapshot = snap_rx.borrow_and_update().clone();
+                svc.state.lock().unwrap().run(master).snapshot = snapshot.clone();
+                svc.sink.snapshot(&SetSnapshot { master, snapshot });
                 if snap_rx.changed().await.is_err() {
                     break;
                 }
             }
             // The engine is gone (stopped or failed): nothing is tracked any more.
-            let empty = EngineSnapshot::default();
-            svc.state.lock().unwrap().snapshot = empty.clone();
-            svc.sink.snapshot(&empty);
+            let snapshot = EngineSnapshot::default();
+            svc.state.lock().unwrap().run(master).snapshot = snapshot.clone();
+            svc.sink.snapshot(&SetSnapshot { master, snapshot });
         });
 
         let handle = runner::spawn_supervised(engine, events, connector, Some(snap_tx));
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
-        self.arm_stop(stop_tx, handle.commands());
+        self.arm_stop(master, stop_tx, handle.commands());
         let svc = self.clone();
         tokio::spawn(async move {
             let result = handle
@@ -689,14 +721,15 @@ impl CopierService {
                 .await;
             {
                 let mut st = svc.state.lock().unwrap();
-                st.stop = None;
-                st.commands = None;
+                let run = st.run(master);
+                run.stop = None;
+                run.commands = None;
             }
-            let error = result.err().map(|e| format!("copier stopped: {e}"));
+            let error = result.err().map(|e| format!("copier stopped (set of master {master}): {e}"));
             if let Some(e) = &error {
                 svc.push_activity(EngineEvent::Warning { message: e.clone() });
             }
-            svc.set_status(CopierStatus::stopped(error));
+            svc.set_status(CopierStatus::stopped(master, error));
         });
     }
 
@@ -707,53 +740,63 @@ impl CopierService {
 
     /// Panic button: closes every copy, cancels pending copies and pauses
     /// copying (in dry-run this is simulated like everything else).
-    pub fn panic(&self) -> Res<()> {
-        let commands = self.state.lock().unwrap().commands.clone().ok_or("the copier is not running")?;
-        commands.send(runner::Command::Panic).map_err(|_| "the copier is not running".to_owned())
+    pub fn panic(&self, master: i64) -> Res<()> {
+        let commands = self.state.lock().unwrap().runs.get(&master).and_then(|r| r.commands.clone()).ok_or("this set is not running")?;
+        commands.send(runner::Command::Panic).map_err(|_| "this set is not running".to_owned())
     }
 
     /// Asks the copier to stop; the status becomes `stopped` once it has.
     /// Stops the copier. Reports "stopping" at once; the run ends (and the
     /// status becomes "stopped") as soon as the current event is handled.
     /// Also works while the copier is still starting.
-    pub fn stop(&self) -> CopierStatus {
+    pub fn stop(&self, master: i64) -> CopierStatus {
         let status = {
             let mut st = self.state.lock().unwrap();
-            if matches!(st.status.state, RunState::Starting | RunState::Running) {
-                st.stop_requested = true;
-                if let Some(tx) = st.stop.take() {
+            let current = st.status(master);
+            if matches!(current.state, RunState::Starting | RunState::Running) {
+                let run = st.run(master);
+                run.stop_requested = true;
+                if let Some(tx) = run.stop.take() {
                     let _ = tx.send(());
                 }
-                let stopping = CopierStatus { state: RunState::Stopping, ..st.status.clone() };
-                st.set_status(stopping);
+                st.set_status(CopierStatus { state: RunState::Stopping, ..current });
             }
-            st.status.clone()
+            st.status(master)
         };
         self.sink.status(&status);
         status
     }
 
+    /// Stops every running set (quitting the app).
+    pub fn stop_all(&self) {
+        let masters: Vec<i64> = self.state.lock().unwrap().runs.keys().copied().collect();
+        for master in masters {
+            self.stop(master);
+        }
+    }
+
     /// Makes a started engine stoppable; stops it at once if Stop was
     /// pressed while it was starting.
-    fn arm_stop(&self, stop: oneshot::Sender<()>, commands: runner::CommandSender) {
+    fn arm_stop(&self, master: i64, stop: oneshot::Sender<()>, commands: runner::CommandSender) {
         let mut st = self.state.lock().unwrap();
-        if st.stop_requested {
+        let run = st.run(master);
+        if run.stop_requested {
             let _ = stop.send(());
         } else {
-            st.stop = Some(stop);
-            st.commands = Some(commands);
+            run.stop = Some(stop);
+            run.commands = Some(commands);
         }
     }
 
     /// After a successful launch: running, unless Stop was pressed meanwhile
     /// or the run already ended.
-    fn mark_running(&self, mode: Mode) -> CopierStatus {
+    fn mark_running(&self, master: i64, mode: Mode) -> CopierStatus {
         let status = {
             let mut st = self.state.lock().unwrap();
-            if st.status.state == RunState::Starting {
-                st.set_status(CopierStatus { state: RunState::Running, mode: Some(mode), error: None, started_at_ms: Some(now_ms()), seq: 0 });
+            if st.status(master).state == RunState::Starting {
+                st.set_status(CopierStatus { master, state: RunState::Running, mode: Some(mode), error: None, started_at_ms: Some(now_ms()), seq: 0 });
             }
-            st.status.clone()
+            st.status(master)
         };
         self.sink.status(&status);
         status
@@ -809,7 +852,7 @@ mod tests {
         fn activity(&self, entry: &ActivityEntry) {
             self.activity.lock().unwrap().push(entry.clone());
         }
-        fn snapshot(&self, _snapshot: &EngineSnapshot) {}
+        fn snapshot(&self, _snapshot: &SetSnapshot) {}
         fn status(&self, status: &CopierStatus) {
             self.statuses.lock().unwrap().push(status.clone());
         }
@@ -821,8 +864,16 @@ mod tests {
         (CopierService::new(dir.path().to_path_buf(), rec.clone()), rec, dir)
     }
 
+    const MASTER: i64 = 5_100_001;
+
     fn settings() -> CopierSettings {
-        CopierSettings { master: 5_100_001, followers: vec![FollowerSettings::new(5_100_002)], names: Default::default() }
+        CopierSettings::single(MASTER, vec![FollowerSettings::new(5_100_002)])
+    }
+
+    fn running(svc: &CopierService, master: i64, state: RunState, seq: u64) {
+        let mut st = svc.state.lock().unwrap();
+        st.seq = seq;
+        st.run(master).status = CopierStatus { master, state, mode: Some(Mode::DryRun), error: None, started_at_ms: Some(1), seq };
     }
 
     #[test]
@@ -845,30 +896,25 @@ mod tests {
         assert!(rec.activity.lock().unwrap().is_empty(), "history records stay out of the activity log");
     }
 
-    #[test]
-    fn dry_run_unless_live_is_confirmed_with_master_login() {
-        let s = settings();
-        assert_eq!(requested_mode(&s, false, None), Ok(Mode::DryRun));
-        assert_eq!(requested_mode(&s, false, Some(1)), Ok(Mode::DryRun));
-        assert!(requested_mode(&s, true, None).is_err());
-        assert!(requested_mode(&s, true, Some(5_100_002)).is_err(), "follower login is not the confirmation");
-        assert_eq!(requested_mode(&s, true, Some(5_100_001)), Ok(Mode::Live));
-    }
-
     #[tokio::test]
-    async fn live_start_without_confirmation_is_refused_before_connecting() {
+    async fn start_needs_an_existing_set() {
         let (svc, rec, _dir) = service();
+        assert!(svc.start(MASTER, false).await.unwrap_err().contains("master"));
         svc.save_settings(settings()).unwrap();
-        let e = svc.start(true, Some(123)).await.unwrap_err();
-        assert!(e.contains("5100001"), "{e}");
-        assert_eq!(svc.status().state, RunState::Stopped);
+        assert!(svc.start(42, true).await.unwrap_err().contains("no copy set with master 42"));
         assert!(rec.statuses.lock().unwrap().is_empty(), "never reached the starting state");
     }
 
-    #[tokio::test]
-    async fn start_requires_settings() {
+    #[test]
+    fn every_set_has_a_status() {
         let (svc, _rec, _dir) = service();
-        assert!(svc.start(false, None).await.unwrap_err().contains("master"));
+        let mut s = settings();
+        s.sets.push(CopySet::new(6_100_001, vec![FollowerSettings::new(6_100_002)]));
+        svc.save_settings(s).unwrap();
+        running(&svc, 6_100_001, RunState::Running, 3);
+        let statuses = svc.statuses();
+        assert_eq!(statuses.iter().map(|s| (s.master, s.state)).collect::<Vec<_>>(), vec![(MASTER, RunState::Stopped), (6_100_001, RunState::Running)]);
+        assert!(svc.any_running());
     }
 
     #[tokio::test]
@@ -878,14 +924,15 @@ mod tests {
         }
         let (svc, rec, _dir) = service();
         svc.save_settings(settings()).unwrap();
-        let e = svc.start(false, None).await.unwrap_err();
+        let e = svc.start(MASTER, false).await.unwrap_err();
         assert!(e.contains("credentials"), "{e}");
         let statuses = rec.statuses.lock().unwrap().clone();
         assert_eq!(statuses.first().map(|s| s.state), Some(RunState::Starting));
         assert_eq!(statuses.first().and_then(|s| s.mode), Some(Mode::DryRun));
         assert_eq!(statuses.last().map(|s| s.state), Some(RunState::Stopped));
         assert!(statuses.windows(2).all(|w| w[0].seq < w[1].seq), "every status is newer than the last: {statuses:?}");
-        assert!(svc.status().error.unwrap().contains("credentials"));
+        assert!(statuses.iter().all(|s| s.master == MASTER));
+        assert!(svc.status(MASTER).error.unwrap().contains("credentials"));
     }
 
     #[test]
@@ -918,7 +965,7 @@ mod tests {
         assert_eq!(svc.settings().unwrap(), None);
         svc.save_settings(settings()).unwrap();
         assert_eq!(svc.settings().unwrap(), Some(settings()));
-        let bad = CopierSettings { master: 1, followers: vec![FollowerSettings::new(1)], names: Default::default() };
+        let bad = CopierSettings::single(1, vec![FollowerSettings::new(1)]);
         assert!(svc.save_settings(bad).is_err());
     }
 
@@ -991,45 +1038,48 @@ mod tests {
         let (svc, rec, _dir) = service();
         let (tx, mut rx) = oneshot::channel();
         let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
-        svc.state.lock().unwrap().status = CopierStatus { state: RunState::Running, mode: Some(Mode::DryRun), error: None, started_at_ms: Some(1), seq: 5 };
-        svc.arm_stop(tx, cmd_tx);
+        running(&svc, MASTER, RunState::Running, 5);
+        svc.arm_stop(MASTER, tx, cmd_tx);
+        // Another set keeps running.
+        running(&svc, 6_100_001, RunState::Running, 5);
 
-        let status = svc.stop();
-        assert_eq!((status.state, status.mode, status.seq), (RunState::Stopping, Some(Mode::DryRun), 6), "numbered after the previous status");
+        let status = svc.stop(MASTER);
+        assert_eq!((status.master, status.state, status.mode, status.seq), (MASTER, RunState::Stopping, Some(Mode::DryRun), 6), "numbered after the previous status");
         assert_eq!(rec.statuses.lock().unwrap().last().map(|s| s.state), Some(RunState::Stopping), "the UI hears it right away");
         assert!(rx.try_recv().is_ok(), "the run is told to stop");
+        assert_eq!(svc.status(6_100_001).state, RunState::Running, "only this set stops");
         // Pressing again changes nothing (and doesn't fail).
-        assert_eq!(svc.stop().state, RunState::Stopping);
+        assert_eq!(svc.stop(MASTER).state, RunState::Stopping);
     }
 
     #[test]
     fn stop_while_starting_stops_the_engine_as_soon_as_it_runs() {
         let (svc, _rec, _dir) = service();
-        svc.state.lock().unwrap().status = CopierStatus { state: RunState::Starting, mode: Some(Mode::DryRun), error: None, started_at_ms: None, seq: 0 };
-        assert_eq!(svc.stop().state, RunState::Stopping);
+        running(&svc, MASTER, RunState::Starting, 0);
+        assert_eq!(svc.stop(MASTER).state, RunState::Stopping);
 
         // Start-up finishes afterwards: the engine is stopped at once…
         let (tx, mut rx) = oneshot::channel();
         let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
-        svc.arm_stop(tx, cmd_tx);
+        svc.arm_stop(MASTER, tx, cmd_tx);
         assert!(rx.try_recv().is_ok());
-        assert!(svc.state.lock().unwrap().commands.is_none());
+        assert!(svc.state.lock().unwrap().run(MASTER).commands.is_none());
         // …and the copier is never reported as running.
-        assert_eq!(svc.mark_running(Mode::DryRun).state, RunState::Stopping);
+        assert_eq!(svc.mark_running(MASTER, Mode::DryRun).state, RunState::Stopping);
     }
 
     #[tokio::test]
     async fn start_is_refused_while_stopping() {
         let (svc, _rec, _dir) = service();
         svc.save_settings(settings()).unwrap();
-        svc.state.lock().unwrap().status.state = RunState::Stopping;
-        assert!(svc.start(false, None).await.unwrap_err().contains("still stopping"));
+        running(&svc, MASTER, RunState::Stopping, 1);
+        assert!(svc.start(MASTER, false).await.unwrap_err().contains("still stopping"));
     }
 
     #[test]
     fn panic_needs_a_running_copier() {
         let (svc, _rec, _dir) = service();
-        assert!(svc.panic().unwrap_err().contains("not running"));
+        assert!(svc.panic(MASTER).unwrap_err().contains("not running"));
     }
 
     #[test]

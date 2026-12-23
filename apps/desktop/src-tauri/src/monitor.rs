@@ -94,7 +94,7 @@ impl Tracker {
             .logins
             .values()
             .map(|&login| {
-                let f = settings.and_then(|s| s.followers.iter().find(|f| f.login == login)).cloned().unwrap_or_else(|| FollowerSettings::new(login));
+                let f = settings.and_then(|s| s.follower(login)).cloned().unwrap_or_else(|| FollowerSettings::new(login));
                 (login, Basis { limits: f.risk_limits(), size_override: f.account_size })
             })
             .collect();
@@ -342,7 +342,7 @@ mod tests {
         let mut t = Tracker::new([(10, 5_100_001), (20, 5_100_002)]);
         let mut follower = FollowerSettings::new(5_100_002);
         follower.daily_loss_limit_pct = Some(3.0);
-        t.set_settings(Some(&CopierSettings { master: 5_100_001, followers: vec![follower], names: Default::default() }));
+        t.set_settings(Some(&CopierSettings::single(5_100_001, vec![follower])));
         t.set_balance(10, 10_052.41);
         t.set_balance(20, 96_401.0);
         assert!(t.live(&HashMap::new()).iter().all(|a| a.risk.is_none()), "not before the basis is read");
@@ -368,7 +368,7 @@ mod tests {
         // An account size set in the settings wins and needs no lookup.
         let mut sized = FollowerSettings::new(5_100_002);
         sized.account_size = Some(200_000.0);
-        t.set_settings(Some(&CopierSettings { master: 5_100_001, followers: vec![sized], names: Default::default() }));
+        t.set_settings(Some(&CopierSettings::single(5_100_001, vec![sized])));
         let f = t.live(&HashMap::new())[1].risk.clone().unwrap();
         assert_eq!((f.account_size, f.account_size_source, f.max_floor), (200_000.0, AccountSizeSource::Settings, Some(180_000.0)));
     }

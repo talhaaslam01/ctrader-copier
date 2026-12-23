@@ -8,7 +8,6 @@ mod tray_host;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use copier_core::engine::EngineSnapshot;
 use service::{ActivityEntry, CopierService, CopierStatus, Sink};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -47,7 +46,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             "show" => show_main_window(app),
             "quit" => {
                 if let Some(svc) = app.try_state::<CopierService>() {
-                    svc.stop();
+                    svc.stop_all();
                 }
                 app.exit(0);
             }
@@ -79,7 +78,7 @@ impl Sink for TauriSink {
     fn activity(&self, entry: &ActivityEntry) {
         let _ = self.0.emit(events::ACTIVITY, entry);
     }
-    fn snapshot(&self, snapshot: &EngineSnapshot) {
+    fn snapshot(&self, snapshot: &service::SetSnapshot) {
         let _ = self.0.emit(events::SNAPSHOT, snapshot);
     }
     fn status(&self, status: &CopierStatus) {

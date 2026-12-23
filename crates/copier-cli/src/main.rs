@@ -62,6 +62,9 @@ enum Command {
         /// Send real orders to follower accounts (asks for confirmation).
         #[arg(long)]
         live: bool,
+        /// Which copy set to run, by its master's login (needed when there are several).
+        #[arg(long)]
+        set: Option<i64>,
     },
 }
 
@@ -88,7 +91,7 @@ async fn main() -> Result<()> {
         Command::Accounts => accounts(&data_dir).await,
         Command::Watch { account } => watch(&data_dir, account).await,
         Command::Init { master, force } => run::init(&data_dir, master, force).await,
-        Command::Run { live } => run::run(&data_dir, live).await,
+        Command::Run { live, set } => run::run(&data_dir, live, set).await,
     }
 }
 

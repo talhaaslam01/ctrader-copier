@@ -1,6 +1,5 @@
 //! Tauri commands: thin wrappers around [`CopierService`].
 
-use copier_core::engine::EngineSnapshot;
 use copier_core::engine::settings::CopierSettings;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
@@ -61,11 +60,10 @@ pub fn save_settings(svc: State<'_, CopierService>, settings: CopierSettings) ->
     svc.save_settings(settings)
 }
 
-/// Starts the copier. Dry-run unless `live` is true *and* `confirm_login`
-/// equals the master login.
+/// Starts one copy set (by its master's login), in dry run unless `live`.
 #[tauri::command]
-pub async fn start_copier(svc: State<'_, CopierService>, live: bool, confirm_login: Option<i64>) -> Res<CopierStatus> {
-    svc.inner().clone().start(live, confirm_login).await
+pub async fn start_copier(svc: State<'_, CopierService>, master: i64, live: bool) -> Res<CopierStatus> {
+    svc.inner().clone().start(master, live).await
 }
 
 #[tauri::command]
@@ -99,23 +97,23 @@ pub fn tray_available(app: tauri::AppHandle) -> bool {
 
 /// Closes all copies, cancels pending copies and pauses copying.
 #[tauri::command]
-pub fn panic_copier(svc: State<'_, CopierService>) -> Res<()> {
-    svc.panic()
+pub fn panic_copier(svc: State<'_, CopierService>, master: i64) -> Res<()> {
+    svc.panic(master)
 }
 
 #[tauri::command]
-pub fn stop_copier(svc: State<'_, CopierService>) -> CopierStatus {
-    svc.stop()
+pub fn stop_copier(svc: State<'_, CopierService>, master: i64) -> CopierStatus {
+    svc.stop(master)
 }
 
 #[tauri::command]
-pub fn status(svc: State<'_, CopierService>) -> CopierStatus {
-    svc.status()
+pub fn status(svc: State<'_, CopierService>) -> Vec<CopierStatus> {
+    svc.statuses()
 }
 
 #[tauri::command]
-pub fn snapshot(svc: State<'_, CopierService>) -> EngineSnapshot {
-    svc.snapshot()
+pub fn snapshot(svc: State<'_, CopierService>) -> Vec<crate::service::SetSnapshot> {
+    svc.snapshots()
 }
 
 #[tauri::command]

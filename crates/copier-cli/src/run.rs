@@ -31,20 +31,29 @@ pub async fn init(data_dir: &Path, master: i64, force: bool) -> Result<()> {
         .filter(|login| *login != master)
         .map(FollowerSettings::new)
         .collect();
-    let settings = CopierSettings { master, followers, names: Default::default() };
+    let settings = CopierSettings::single(master, followers);
     settings.validate()?;
     settings.save(data_dir)?;
     println!("✔ Wrote {}", path.display());
     println!("  master: {master}");
-    for f in &settings.followers {
+    for f in &settings.sets[0].followers {
         println!("  follower: {} (multiplier {}, {:?} SL/TP)", f.login, f.multiplier, f.sl_tp_mode);
     }
     println!("Edit the file to adjust multipliers, SL/TP mode, slippage and caps, then run `copier run`.");
     Ok(())
 }
 
-pub async fn run(data_dir: &Path, live: bool) -> Result<()> {
-    let settings = CopierSettings::load(data_dir)?;
+pub async fn run(data_dir: &Path, live: bool, set: Option<i64>) -> Result<()> {
+    let all = CopierSettings::load(data_dir)?;
+    let settings = match (set, all.sets.as_slice()) {
+        (Some(master), _) => all.set(master).cloned().with_context(|| format!("there is no copy set with master {master}"))?,
+        (None, [only]) => only.clone(),
+        (None, []) => bail!("copier.toml has no copy sets"),
+        (None, sets) => {
+            let masters: Vec<String> = sets.iter().map(|s| s.master.to_string()).collect();
+            bail!("copier.toml has {} copy sets; choose one with --set <master login> ({})", sets.len(), masters.join(", "))
+        }
+    };
     let creds = credentials(data_dir)?;
     let token = token(data_dir, &creds).await?;
     let accounts = list_accounts(&creds, &token).await?;
