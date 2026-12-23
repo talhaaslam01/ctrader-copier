@@ -45,9 +45,9 @@ describe('helpers', () => {
     expect(formatPrice(null)).toBe('—');
     expect(formatDuration(0, 59_000)).toBe('59s');
     expect(formatDuration(0, 3_725_000)).toBe('1h 2m');
-    expect(statusLook({ state: 'running', mode: 'dryRun', error: null, startedAtMs: 0, seq: 1 }).label).toBe('Dry run');
-    expect(statusLook({ state: 'running', mode: 'live', error: null, startedAtMs: 0, seq: 1 }).label).toBe('Live');
-    expect(statusLook({ state: 'stopped', mode: null, error: null, startedAtMs: null, seq: 0 }).label).toBe('Stopped');
+    expect(statusLook({ master: 1, state: 'running', mode: 'dryRun', error: null, startedAtMs: 0, seq: 1 }).label).toBe('Dry run');
+    expect(statusLook({ master: 1, state: 'running', mode: 'live', error: null, startedAtMs: 0, seq: 1 }).label).toBe('Live');
+    expect(statusLook({ master: 1, state: 'stopped', mode: null, error: null, startedAtMs: null, seq: 0 }).label).toBe('Stopped');
     expect(formatMoney(100000, 'USD')).toMatch(/^100.000\.00 USD$/);
     expect(formatMoney(null, 'USD')).toBe('—');
     expect(titleCase('SPREAD BETTING')).toBe('Spread Betting');

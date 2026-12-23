@@ -1,17 +1,21 @@
-import { Alert, Button, Card, Group, List, Modal, Stack, Text, Title } from '@mantine/core';
+import { Alert, Badge, Button, Card, Group, List, Modal, Stack, Text } from '@mantine/core';
 import { useInterval } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
 import { IconAlertOctagon, IconAlertTriangle, IconBolt, IconPlayerPlay, IconPlayerStop } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { errorMessage } from '../api/backend';
+import type { CopySet } from '../api/types';
 import { accountText } from '../lib/accounts';
 import { formatDuration, statusLook } from '../lib/format';
+import { setLabel } from '../lib/sets';
 import { useCopier } from '../state/CopierContext';
 import { GoLiveModal } from './GoLiveModal';
 
-/** Start/stop the copier. Dry run is the normal start; live needs confirmation. */
-export function CopierControl() {
-  const { status, overview, start, stop, panic, snapshot } = useCopier();
+/** Start/stop one copy set. Dry run is the normal start; live needs confirmation. */
+export function CopierControl({ set }: { set: CopySet }) {
+  const { overview, statusOf, snapshotOf, start, stop, panic } = useCopier();
+  const status = statusOf(set.master);
+  const snapshot = snapshotOf(set.master);
   const [liveOpen, setLiveOpen] = useState(false);
   const [panicOpen, setPanicOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -24,7 +28,7 @@ export function CopierControl() {
 
   const settings = overview?.settings ?? null;
   const ready = !!settings && !!overview?.signedIn && overview.credentials.source !== 'none';
-  const followers = settings?.followers.filter((f) => f.enabled).length ?? 0;
+  const followers = set.followers.filter((f) => f.enabled).length;
   const look = statusLook(status);
   const running = status.state === 'running';
   const title = running ? (status.mode === 'live' ? 'Live copying' : 'Dry run') : look.label;
@@ -40,21 +44,24 @@ export function CopierControl() {
     }
   };
 
-  const detail = settings
-    ? `Master ${accountText(settings, settings.master)} → ${followers} follower${followers === 1 ? '' : 's'}`
-    : 'Choose a master and followers under Copy settings.';
+  const enabled = set.followers.filter((f) => f.enabled).map((f) => accountText(settings, f.login));
+  const shown = enabled.length > 3 ? `${enabled.slice(0, 3).join(', ')} and ${enabled.length - 3} more` : enabled.join(', ');
+  const detail = followers ? `${set.name?.trim() ? `Master ${accountText(settings, set.master)}, copying` : 'Copies'} to ${shown}.` : 'No follower is enabled.';
 
   return (
-    <Card>
+    <Card data-testid={`set-${set.master}`}>
       <Group justify="space-between" align="center" wrap="nowrap">
         <Stack gap={6}>
           <Group gap={10} wrap="nowrap">
             <Text c={look.color === 'gray' ? 'dimmed' : look.color} lh={0}>
               <span className={running ? 'dot dot-pulse' : 'dot'} style={{ width: 10, height: 10 }} />
             </Text>
-            <Title order={3} data-testid="copier-state">
+            <Text fw={600} size="lg">
+              {setLabel(settings, set)}
+            </Text>
+            <Badge color={look.color} variant={running ? 'light' : 'default'} data-testid={`state-${set.master}`}>
               {title}
-            </Title>
+            </Badge>
             {running && status.startedAtMs && (
               <Text size="sm" c="dimmed" className="tabular">
                 {formatDuration(status.startedAtMs, now)}
@@ -66,7 +73,7 @@ export function CopierControl() {
           </Text>
           {running && snapshot.paused && (
             <Text size="sm" c="red" fw={500} data-testid="paused-note">
-              Paused by the panic button: new trades are not copied. Stop and start the copier to resume.
+              Paused by the panic button: new trades are not copied. Stop and start this set to resume.
             </Text>
           )}
         </Stack>
@@ -74,10 +81,10 @@ export function CopierControl() {
         <Group gap="sm" wrap="nowrap">
           {status.state === 'stopped' ? (
             <>
-              <Button variant="default" leftSection={<IconBolt size={16} />} onClick={() => setLiveOpen(true)} disabled={!ready || busy}>
+              <Button variant="default" leftSection={<IconBolt size={16} />} onClick={() => setLiveOpen(true)} disabled={!ready || busy || followers === 0}>
                 Go live…
               </Button>
-              <Button leftSection={<IconPlayerPlay size={16} />} onClick={() => run(() => start(false))} loading={busy} disabled={!ready}>
+              <Button leftSection={<IconPlayerPlay size={16} />} onClick={() => run(() => start(set.master, false))} loading={busy} disabled={!ready || followers === 0}>
                 Start dry run
               </Button>
             </>
@@ -92,7 +99,7 @@ export function CopierControl() {
               <Button
                 variant="default"
                 leftSection={<IconPlayerStop size={16} />}
-                onClick={() => run(stop, 'Could not stop the copier')}
+                onClick={() => run(() => stop(set.master), 'Could not stop the copier')}
                 loading={busy || status.state === 'stopping'}
                 data-testid="stop-button"
               >
@@ -112,9 +119,9 @@ export function CopierControl() {
       <Modal opened={panicOpen} onClose={() => setPanicOpen(false)} title={<Text fw={600}>Close all copies?</Text>} centered radius="lg">
         <Stack>
           <List size="sm" spacing={4}>
-            <List.Item>Every position the copier opened on the followers is closed.</List.Item>
-            <List.Item>Every pending order it placed on the followers is cancelled.</List.Item>
-            <List.Item>No new trades are copied until you stop and start the copier.</List.Item>
+            <List.Item>Every position this set opened on its followers is closed.</List.Item>
+            <List.Item>Every pending order it placed on its followers is cancelled.</List.Item>
+            <List.Item>No new trades are copied in this set until you stop and start it. Other sets keep running.</List.Item>
             <List.Item>Your own manual trades on the followers and the master are not touched.</List.Item>
           </List>
           {status.mode !== 'live' && (
@@ -131,7 +138,7 @@ export function CopierControl() {
               leftSection={<IconAlertOctagon size={16} />}
               onClick={async () => {
                 setPanicOpen(false);
-                await run(panic);
+                await run(() => panic(set.master));
               }}
             >
               Close all copies
@@ -140,16 +147,13 @@ export function CopierControl() {
         </Stack>
       </Modal>
 
-      {settings && (
-        <GoLiveModal
-          opened={liveOpen}
-          onClose={() => setLiveOpen(false)}
-          masterLogin={settings.master}
-          masterLabel={accountText(settings, settings.master)}
-          followerCount={followers}
-          onConfirm={(login) => start(true, login)}
-        />
-      )}
+      <GoLiveModal
+        opened={liveOpen}
+        onClose={() => setLiveOpen(false)}
+        masterLabel={accountText(settings, set.master)}
+        followerCount={followers}
+        onConfirm={() => start(set.master, true)}
+      />
     </Card>
   );
 }

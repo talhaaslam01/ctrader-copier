@@ -29,8 +29,8 @@ function rng(seed: number) {
 const round = (v: number, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
 
 /** Master trades over the last week, copied to the followers (×multiplier). */
-export function sampleHistory(master: number, followers: { login: number; multiplier: number }[], now = Date.now()): SampleHistory {
-  const rand = rng(7);
+export function sampleHistory(master: number, followers: { login: number; multiplier: number }[], now = Date.now(), seed = 7): SampleHistory {
+  const rand = rng(seed);
   const trades: TradeRow[] = [];
   const copies: SampleHistory['copies'] = [];
   const skips: SkipRecord[] = [];
@@ -131,4 +131,15 @@ export function queryHistory(h: SampleHistory, q: TradeHistoryQuery, now = Date.
   });
   const latency: LatencyPoint[] = copies.map((c) => ({ timeMs: c.timeMs, login: c.login, symbol: c.symbol, latencyMs: c.latencyMs })).sort((a, b) => a.timeMs - b.timeMs);
   return { sinceMs: since, accounts, trades: trades.slice(0, 500), skips, latency };
+}
+
+/** Two copy sets' samples as one history (skip ids kept unique). */
+export function mergeHistory(a: SampleHistory, b: SampleHistory): SampleHistory {
+  const offset = a.skips.length;
+  return {
+    accounts: [...a.accounts, ...b.accounts],
+    trades: [...a.trades, ...b.trades],
+    skips: [...a.skips, ...b.skips.map((s) => ({ ...s, id: s.id + offset }))],
+    copies: [...a.copies, ...b.copies],
+  };
 }

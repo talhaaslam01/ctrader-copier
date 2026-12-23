@@ -3,7 +3,10 @@
 export type Mode = 'dryRun' | 'live';
 export type RunState = 'stopped' | 'starting' | 'running' | 'stopping';
 
+/** The run state of one copy set. */
 export interface CopierStatus {
+  /** The set: its master's login. */
+  master: number;
   state: RunState;
   mode: Mode | null;
   /** Why the copier last stopped or failed to start. */
@@ -52,9 +55,16 @@ export interface FollowerSettings {
   symbols: string[] | null;
 }
 
-export interface CopierSettings {
+/** One master and the followers that copy it (identified by the master's login). */
+export interface CopySet {
+  name?: string | null;
   master: number;
   followers: FollowerSettings[];
+}
+
+export interface CopierSettings {
+  /** Each account is in one set at most. */
+  sets: CopySet[];
   /** Optional display names keyed by login (omitted when empty). */
   names?: Record<string, string>;
 }
@@ -72,7 +82,8 @@ export interface Overview {
   signedIn: boolean;
   token: TokenStatus | null;
   settings: CopierSettings | null;
-  status: CopierStatus;
+  /** One per copy set. */
+  statuses: CopierStatus[];
 }
 
 /** Live figures pushed by the app's account monitor (about once a second). */
@@ -192,8 +203,14 @@ export interface EngineSnapshot {
   paused: boolean;
 }
 
-export const STOPPED: CopierStatus = { state: 'stopped', mode: null, error: null, startedAtMs: null, seq: 0 };
+export const stoppedStatus = (master: number): CopierStatus => ({ master, state: 'stopped', mode: null, error: null, startedAtMs: null, seq: 0 });
 export const EMPTY_SNAPSHOT: EngineSnapshot = { mode: 'dryRun', master: [], followers: [], masterOrders: [], followerOrders: [], risk: [], paused: false };
+
+/** The positions one copy set's engine tracks. */
+export interface SetSnapshot {
+  master: number;
+  snapshot: EngineSnapshot;
+}
 
 export interface ReleaseInfo {
   version: string;

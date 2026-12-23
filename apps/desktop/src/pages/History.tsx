@@ -9,6 +9,7 @@ import { StatCardsSkeleton, TableSkeleton } from '../components/Skeletons';
 import { StatCard } from '../components/StatCard';
 import { AccountName, useAccountNames } from '../lib/accounts';
 import { formatLots, formatMoney, formatPrice, ftmoResetLocalTime } from '../lib/format';
+import { setLabel } from '../lib/sets';
 import { useCopier } from '../state/CopierContext';
 
 /** The filters chosen on this page, kept while the app is open. */
@@ -89,7 +90,7 @@ function StatCards({ a }: { a: AccountHistory }) {
   );
 }
 
-function ByAccount({ accounts, master }: { accounts: AccountHistory[]; master: number | undefined }) {
+function ByAccount({ accounts, isMaster }: { accounts: AccountHistory[]; isMaster: (login: number) => boolean }) {
   return (
     <Card padding={0}>
       <Title order={4} p="md" pb="sm">
@@ -113,8 +114,8 @@ function ByAccount({ accounts, master }: { accounts: AccountHistory[]; master: n
             <Table.Tr key={a.login} data-testid={`history-account-${a.login}`}>
               <Table.Td pl="md">
                 <Group gap="xs" wrap="nowrap">
-                  <Badge size="sm" color={a.login === master ? 'brand' : 'gray'} style={{ flexShrink: 0 }}>
-                    {a.login === master ? 'Master' : 'Follower'}
+                  <Badge size="sm" color={isMaster(a.login) ? 'brand' : 'gray'} style={{ flexShrink: 0 }}>
+                    {isMaster(a.login) ? 'Master' : 'Follower'}
                   </Badge>
                   <AccountName login={a.login} />
                 </Group>
@@ -181,7 +182,7 @@ function TradeNote({ t, isMaster }: { t: TradeRow; isMaster: boolean }) {
   );
 }
 
-function TradesTable({ trades, master }: { trades: TradeRow[]; master: number | undefined }) {
+function TradesTable({ trades, isMaster }: { trades: TradeRow[]; isMaster: (login: number) => boolean }) {
   return (
     <ScrollArea.Autosize mah={560}>
       <Table verticalSpacing={10} stickyHeader>
@@ -209,7 +210,7 @@ function TradesTable({ trades, master }: { trades: TradeRow[]; master: number | 
                     {formatLots(t.lots)} {t.symbol}
                   </Text>
                 </Group>
-                <TradeNote t={t} isMaster={t.login === master} />
+                <TradeNote t={t} isMaster={isMaster(t.login)} />
               </Table.Td>
               <Cell>
                 {formatPrice(t.openPrice)} → {formatPrice(t.closePrice)}
@@ -309,13 +310,20 @@ export function History() {
 
   const accountOptions = useMemo(() => {
     if (!settings) return [{ value: 'all', label: 'All accounts' }];
+    // Grouped by copy set: master first, then its followers.
     return [
       { value: 'all', label: 'All accounts' },
-      { value: String(settings.master), label: `Master · ${names.text(settings.master)}` },
-      ...settings.followers.map((f) => ({ value: String(f.login), label: `Follower · ${names.text(f.login)}` })),
+      ...settings.sets.map((set) => ({
+        group: setLabel(settings, set),
+        items: [
+          { value: String(set.master), label: `Master · ${names.text(set.master)}` },
+          ...set.followers.map((f) => ({ value: String(f.login), label: `Follower · ${names.text(f.login)}` })),
+        ],
+      })),
     ];
   }, [settings, names]);
 
+  const isMaster = (login: number) => !!settings?.sets.some((s) => s.master === login);
   const single = report && account !== 'all' ? report.accounts[0] : undefined;
   const empty = report != null && report.trades.length === 0 && report.skips.length === 0;
 
@@ -366,7 +374,7 @@ export function History() {
       ) : (
         report && (
           <Stack gap="lg">
-            {single ? <StatCards a={single} /> : <ByAccount accounts={report.accounts} master={settings?.master} />}
+            {single ? <StatCards a={single} /> : <ByAccount accounts={report.accounts} isMaster={isMaster} />}
             <LatencyChart points={report.latency} />
             <Card padding={0}>
               <Tabs defaultValue="trades">
@@ -376,7 +384,7 @@ export function History() {
                 </Tabs.List>
                 <Tabs.Panel value="trades">
                   {report.trades.length ? (
-                    <TradesTable trades={report.trades} master={settings?.master} />
+                    <TradesTable trades={report.trades} isMaster={isMaster} />
                   ) : (
                     <Text c="dimmed" size="sm" p="lg">
                       No closed trades in this period.

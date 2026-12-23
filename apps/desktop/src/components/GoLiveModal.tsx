@@ -1,4 +1,4 @@
-import { Alert, Button, Group, List, Modal, Stack, Text, TextInput } from '@mantine/core';
+import { Alert, Button, Group, List, Modal, Stack, Text } from '@mantine/core';
 import { IconAlertTriangle, IconBolt } from '@tabler/icons-react';
 import { useState } from 'react';
 import { errorMessage } from '../api/backend';
@@ -6,22 +6,18 @@ import { errorMessage } from '../api/backend';
 interface Props {
   opened: boolean;
   onClose(): void;
-  masterLogin: number;
-  /** How to show the master (name and login), defaults to the login. */
-  masterLabel?: string;
+  /** How to show the set's master (name and login). */
+  masterLabel: string;
   followerCount: number;
-  onConfirm(login: number): Promise<void>;
+  onConfirm(): Promise<void>;
 }
 
-/** Live copying needs the master login typed back, so it can't start by accident. */
-export function GoLiveModal({ opened, onClose, masterLogin, masterLabel, followerCount, onConfirm }: Props) {
-  const [typed, setTyped] = useState('');
+/** Live copying starts only from this explicit confirmation. */
+export function GoLiveModal({ opened, onClose, masterLabel, followerCount, onConfirm }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const matches = typed.trim() === String(masterLogin);
 
   const close = () => {
-    setTyped('');
     setError(null);
     onClose();
   };
@@ -30,7 +26,7 @@ export function GoLiveModal({ opened, onClose, masterLogin, masterLabel, followe
     setBusy(true);
     setError(null);
     try {
-      await onConfirm(Number(typed.trim()));
+      await onConfirm();
       close();
     } catch (e) {
       setError(errorMessage(e));
@@ -40,36 +36,27 @@ export function GoLiveModal({ opened, onClose, masterLogin, masterLabel, followe
   };
 
   return (
-    <Modal opened={opened} onClose={close} title={<Text fw={600}>Start live copying</Text>} centered size="lg" radius="lg">
+    <Modal opened={opened} onClose={close} title={<Text fw={600}>Start live copying?</Text>} centered size="lg" radius="lg">
       <Stack>
         <Alert color="red" variant="light" icon={<IconAlertTriangle size={18} />} title="Real orders will be sent">
           <List size="sm" spacing={4}>
             <List.Item>
-              Every trade on master <b>{masterLabel ?? masterLogin}</b> is copied to {followerCount} follower account{followerCount === 1 ? '' : 's'}.
+              Every trade on master <b>{masterLabel}</b> is copied to {followerCount} follower account{followerCount === 1 ? '' : 's'}.
             </List.Item>
             <List.Item>Closes, partial closes and SL/TP changes are mirrored too.</List.Item>
             <List.Item>You can stop at any time; positions already opened stay open.</List.Item>
           </List>
         </Alert>
-        <TextInput
-          label="Type the master login to confirm"
-          placeholder={String(masterLogin)}
-          value={typed}
-          onChange={(e) => setTyped(e.currentTarget.value)}
-          onKeyDown={(e) => e.key === 'Enter' && matches && !busy && void confirm()}
-          data-autofocus
-          classNames={{ input: 'tabular' }}
-        />
         {error && (
           <Text c="red" size="sm">
             {error}
           </Text>
         )}
         <Group justify="flex-end">
-          <Button variant="default" onClick={close}>
+          <Button variant="default" onClick={close} data-autofocus>
             Cancel
           </Button>
-          <Button color="red" leftSection={<IconBolt size={16} />} disabled={!matches} loading={busy} onClick={confirm}>
+          <Button color="red" leftSection={<IconBolt size={16} />} loading={busy} onClick={confirm}>
             Start live copying
           </Button>
         </Group>

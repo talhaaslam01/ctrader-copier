@@ -5,6 +5,14 @@ released once, when it first reaches `main` (see `scripts/bump-version.sh`).
 
 ## [Unreleased]
 
+- Copy sets: configure several masters, each with its own followers (an account can be in one set). Each set is started, stopped and paused on its own, in dry run or live; the header shows what runs. Older settings files are read as one set. CLI: `copier run --set <master login>`.
+- Copy settings redesigned around sets: the main follower settings in a compact table, everything else in a follower dialog.
+- Going live asks for a confirmation instead of typing the master login.
+- Cream · Lavender theme: creamy pastel light mode and a deeper, near-black dark mode with pastel accents (the earlier palettes stay available). New app logo.
+- No white flash on start-up; loading skeletons instead of empty pages.
+- The FTMO day reset is shown in your local time (it still follows midnight Prague time, like FTMO).
+- Narrower bars in the latency chart.
+
 ## [0.3.0] - 2026-12-22
 
 - Trade history comes from cTrader's own deal history: every closed trade on the master and the followers with its net P/L (after commission and swap), for today or the last 7 days. Copies are linked to their master trade through the order label, so copies closed while the copier was off and manual trades on a follower count too. Slippage, latency and missed copies still come from the copier's records.

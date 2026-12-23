@@ -25,7 +25,7 @@ Where your settings are stored
 
 Safety
 - The copier always starts in dry run (nothing is sent to follower accounts).
-  Live copying needs "Go live" and typing the master login.
+  Live copying needs "Go live" and a confirmation, per copy set.
 
 Updates
 - The app checks GitHub for a new version once a day (Settings -> About & updates).

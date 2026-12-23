@@ -9,14 +9,16 @@ test('every page renders without errors, in dark and light themes', async ({ pag
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
 
   await page.goto('/?stepMs=300');
-  await expect(page.getByTestId('copier-state')).toHaveText('Stopped');
+  const set1 = page.getByTestId('set-5100001');
+  await expect(page.getByTestId('state-5100001')).toHaveText('Stopped');
+  await expect(page.getByTestId('set-5100004')).toContainText('Swing accounts');
   await expect(page.getByText('5100001').first()).toBeVisible();
   // Account cards (with live figures and limits) show while the copier is stopped.
   await expect(page.getByTestId('today-5100001')).toBeVisible();
   await shot(page, '01-dashboard-stopped-dark');
 
-  await page.getByRole('button', { name: 'Start dry run' }).click();
-  await expect(page.getByTestId('copier-state')).toHaveText('Dry run');
+  await set1.getByRole('button', { name: 'Start dry run' }).click();
+  await expect(page.getByTestId('state-5100001')).toHaveText('Dry run');
   // Let the scripted demo open three master trades and amend one.
   await expect(page.getByText(/master changed #1001/i).first()).toBeVisible({ timeout: 10_000 });
   await shot(page, '02-dashboard-dry-run-dark');
@@ -50,12 +52,13 @@ test('every page renders without errors, in dark and light themes', async ({ pag
 
   await page.getByText('Copy settings', { exact: true }).first().click();
   await expect(page.getByTestId('follower-5100002')).toBeVisible();
+  await expect(page.getByTestId('follower-5100005')).toBeVisible();
   await shot(page, '05-copy-settings-dark');
-  await page.getByRole('combobox', { name: 'Account' }).click();
-  await expect(page.getByRole('option').first()).toBeVisible();
-  await page.waitForTimeout(250);
-  await page.screenshot({ path: `${dir}/05b-account-picker-dark.png` });
-  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Edit follower 5100002' }).click();
+  await expect(page.getByRole('dialog')).toContainText('Loss limits (FTMO)');
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${dir}/05b-follower-dialog-dark.png` });
+  await page.getByRole('button', { name: 'Done' }).click();
 
   await page.getByText('Settings', { exact: true }).first().click();
   await shot(page, '06-settings-dark');
@@ -72,12 +75,13 @@ test('every page renders without errors, in dark and light themes', async ({ pag
   await shot(page, '08b-copy-settings-light');
 
   await page.getByText('Dashboard', { exact: true }).first().click();
-  await page.getByRole('button', { name: 'Stop' }).click();
-  await expect(page.getByTestId('copier-state')).toHaveText('Stopped');
+  await set1.getByRole('button', { name: 'Stop' }).click();
+  await expect(page.getByTestId('state-5100001')).toHaveText('Stopped');
   // Stopping clears tracked positions.
-  await expect(page.getByText('copier stopped')).toBeVisible();
-  await page.getByRole('button', { name: 'Go live…' }).click();
-  await expect(page.getByRole('button', { name: 'Start live copying' })).toBeDisabled();
+  await expect(page.getByText('No set running')).toBeVisible();
+  await set1.getByRole('button', { name: 'Go live…' }).click();
+  // One confirmation, nothing to type.
+  await expect(page.getByRole('button', { name: 'Start live copying' })).toBeEnabled();
   await page.waitForTimeout(500); // let the modal finish its open animation
   await shot(page, '09-go-live-confirmation-light');
 

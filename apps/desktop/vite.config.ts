@@ -15,5 +15,7 @@ export default defineConfig({
     include: ['src/**/*.test.{ts,tsx}'],
     setupFiles: ['./src/test/setup.ts'],
     css: true,
+    // Whole-app tests click through several pages; give them room on slow machines.
+    testTimeout: 20_000,
   },
 });

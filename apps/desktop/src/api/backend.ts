@@ -1,8 +1,9 @@
-import type { AccountLive, AccountSummary, ActivityEntry, CopierSettings, CopierStatus, CredentialsInfo, CredentialsInput, EngineSnapshot, Overview, TradeHistory, TradeHistoryQuery, UpdateCheck } from './types';
+import type { AccountLive, AccountSummary, ActivityEntry, CopierSettings, CopierStatus, CredentialsInfo, CredentialsInput, Overview, SetSnapshot, TradeHistory, TradeHistoryQuery, UpdateCheck } from './types';
 
 export interface BackendHandlers {
   activity?: (entry: ActivityEntry) => void;
-  snapshot?: (snapshot: EngineSnapshot) => void;
+  /** Positions of one copy set. */
+  snapshot?: (snapshot: SetSnapshot) => void;
   status?: (status: CopierStatus) => void;
   /** Live balance and equity, while signed in. */
   accounts?: (live: AccountLive[]) => void;
@@ -23,13 +24,13 @@ export interface Backend {
   accounts(): Promise<AccountSummary[]>;
   settings(): Promise<CopierSettings | null>;
   saveSettings(settings: CopierSettings): Promise<void>;
-  /** Dry-run unless `live` is true and `confirmLogin` is the master login. */
-  start(live: boolean, confirmLogin?: number): Promise<CopierStatus>;
-  stop(): Promise<CopierStatus>;
-  /** Close all copies, cancel pending copies and pause copying. */
-  panic(): Promise<void>;
-  status(): Promise<CopierStatus>;
-  snapshot(): Promise<EngineSnapshot>;
+  /** Starts one copy set (by its master's login), in dry run unless `live`. */
+  start(master: number, live: boolean): Promise<CopierStatus>;
+  stop(master: number): Promise<CopierStatus>;
+  /** Close all of a set's copies, cancel its pending copies and pause it. */
+  panic(master: number): Promise<void>;
+  status(): Promise<CopierStatus[]>;
+  snapshot(): Promise<SetSnapshot[]>;
   activity(): Promise<ActivityEntry[]>;
   /** Shows a desktop notification (asks for permission the first time). */
   notify(title: string, body: string): Promise<void>;

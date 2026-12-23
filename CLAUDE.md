@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-cTrader trade copier for the user's own FTMO accounts: one master copies to N followers through the cTrader Open API. Rust core + CLI + Tauri 2 desktop app (React, TypeScript, Mantine).
+cTrader trade copier for the user's own FTMO accounts: one or more copy sets, each a master copying to its followers, through the cTrader Open API. Rust core + CLI + Tauri 2 desktop app (React, TypeScript, Mantine).
 
 - Spec: [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)
 - Remaining work: [docs/TODO.md](docs/TODO.md). **Start here when resuming.**

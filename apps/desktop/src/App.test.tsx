@@ -7,55 +7,67 @@ import { render } from '@testing-library/react';
 
 
 describe('App (mock backend)', () => {
-  it('starts in dry run from the dashboard and stops again', async () => {
+  const setCard = async (master: number) => screen.findByTestId(`set-${master}`);
+  const stateOf = (master: number) => screen.getByTestId(`state-${master}`);
+  const statusOf = async (backend: ReturnType<typeof createMockBackend>, master: number) => (await backend.status()).find((s) => s.master === master)!;
+
+  it('starts one copy set in dry run and stops it again; the other set is untouched', async () => {
     const backend = createMockBackend({ autoplay: false });
     render(<App backend={backend} />);
-    expect(await screen.findByTestId('copier-state')).toHaveTextContent('Stopped');
+    const set = await setCard(MOCK_LOGINS.master);
+    expect(stateOf(MOCK_LOGINS.master)).toHaveTextContent('Stopped');
+    expect(await setCard(MOCK_LOGINS.master2)).toHaveTextContent('Swing accounts');
     // Accounts load once signed in.
-    expect(await screen.findByText(String(MOCK_LOGINS.master))).toBeInTheDocument();
+    expect(await screen.findByTestId(`account-${MOCK_LOGINS.master}`)).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('button', { name: /start dry run/i }));
-    await waitFor(() => expect(screen.getByTestId('copier-state')).toHaveTextContent('Dry run'));
+    await userEvent.click(within(set).getByRole('button', { name: /start dry run/i }));
+    await waitFor(() => expect(stateOf(MOCK_LOGINS.master)).toHaveTextContent('Dry run'));
     expect(screen.getByTestId('status-badge')).toHaveTextContent('Dry run');
-    expect((await backend.status()).mode).toBe('dryRun');
+    expect((await statusOf(backend, MOCK_LOGINS.master)).mode).toBe('dryRun');
+    expect(stateOf(MOCK_LOGINS.master2)).toHaveTextContent('Stopped');
 
-    await userEvent.click(screen.getByRole('button', { name: /^stop$/i }));
+    await userEvent.click(within(set).getByRole('button', { name: /^stop$/i }));
     // Feedback at once: stopping, and Stop can't be pressed twice.
-    expect(screen.getByTestId('copier-state')).toHaveTextContent('Stopping…');
-    expect(screen.getByTestId('stop-button')).toBeDisabled();
-    await waitFor(() => expect(screen.getByTestId('copier-state')).toHaveTextContent('Stopped'));
+    expect(stateOf(MOCK_LOGINS.master)).toHaveTextContent('Stopping…');
+    expect(within(set).getByTestId('stop-button')).toBeDisabled();
+    await waitFor(() => expect(stateOf(MOCK_LOGINS.master)).toHaveTextContent('Stopped'));
     // The reply to Stop ("stopping") arrives after the "stopped" event: it must not win.
     await new Promise((r) => setTimeout(r, 300));
-    expect(screen.getByTestId('copier-state')).toHaveTextContent('Stopped');
+    expect(stateOf(MOCK_LOGINS.master)).toHaveTextContent('Stopped');
   });
 
-  it('requires the master login before going live', async () => {
+  it('runs two sets at once, one live and one in dry run', async () => {
     const backend = createMockBackend({ autoplay: false });
     render(<App backend={backend} />);
-    const goLive = await screen.findByRole('button', { name: /go live/i });
+    const second = await setCard(MOCK_LOGINS.master2);
+    const goLive = within(second).getByRole('button', { name: /go live/i });
     await waitFor(() => expect(goLive).toBeEnabled());
+    // Going live needs one confirmation, nothing to type.
     await userEvent.click(goLive);
     const dialog = await screen.findByRole('dialog');
-    const confirm = within(dialog).getByRole('button', { name: /start live copying/i });
-    expect(confirm).toBeDisabled();
-    await userEvent.type(within(dialog).getByLabelText(/type the master login/i), String(MOCK_LOGINS.master));
-    await userEvent.click(confirm);
-    await waitFor(() => expect(screen.getByTestId('copier-state')).toHaveTextContent('Live copying'));
-    expect((await backend.status()).mode).toBe('live');
+    expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: /start live copying/i }));
+    await waitFor(() => expect(stateOf(MOCK_LOGINS.master2)).toHaveTextContent('Live copying'));
+    expect((await statusOf(backend, MOCK_LOGINS.master2)).mode).toBe('live');
+
+    await userEvent.click(within(await setCard(MOCK_LOGINS.master)).getByRole('button', { name: /start dry run/i }));
+    await waitFor(() => expect(stateOf(MOCK_LOGINS.master)).toHaveTextContent('Dry run'));
+    expect(screen.getByTestId('status-badge')).toHaveTextContent('Live + dry run · 2 sets');
   });
 
-  it('panic closes copies after confirmation and pauses copying', async () => {
+  it('panic closes one set\'s copies after confirmation and pauses that set', async () => {
     const backend = createMockBackend({ autoplay: false });
     render(<App backend={backend} />);
-    const start = await screen.findByRole('button', { name: /start dry run/i });
+    const set = await setCard(MOCK_LOGINS.master);
+    const start = within(set).getByRole('button', { name: /start dry run/i });
     await waitFor(() => expect(start).toBeEnabled());
     await userEvent.click(start);
-    await userEvent.click(await screen.findByRole('button', { name: /^panic$/i }));
+    await userEvent.click(await within(set).findByRole('button', { name: /^panic$/i }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(/manual trades/i)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('button', { name: /close all copies/i }));
-    expect(await screen.findByTestId('paused-note')).toBeInTheDocument();
-    expect((await backend.snapshot()).paused).toBe(true);
+    expect(await within(set).findByTestId('paused-note')).toBeInTheDocument();
+    expect((await backend.snapshot()).find((s) => s.master === MOCK_LOGINS.master)!.snapshot.paused).toBe(true);
     // The copier's loss guard shows on the follower's account card.
     expect(screen.getByTestId(`account-${MOCK_LOGINS.followerB}`)).toHaveTextContent('Guard active');
     // The panic warning raised a desktop notification.
@@ -167,15 +179,15 @@ describe('App (mock backend)', () => {
     render(<App backend={backend} />);
     await userEvent.click(await screen.findByText('History'));
     expect(await screen.findByText('Trade history')).toBeInTheDocument();
-    for (const login of [MOCK_LOGINS.master, MOCK_LOGINS.followerA, MOCK_LOGINS.followerB]) {
+    for (const login of [MOCK_LOGINS.master, MOCK_LOGINS.followerA, MOCK_LOGINS.followerB, MOCK_LOGINS.master2, MOCK_LOGINS.followerC]) {
       expect(await screen.findByTestId(`history-account-${login}`)).toBeInTheDocument();
     }
     expect(screen.getAllByText(/copy of master #/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/copied to 2 followers/).length).toBeGreaterThan(0);
-    expect(screen.getByText(/not a copy \(opened on this account\)/)).toBeInTheDocument();
+    expect(screen.getAllByText(/not a copy \(opened on this account\)/).length).toBeGreaterThan(0);
     await userEvent.click(screen.getByRole('tab', { name: /missed copies/i }));
-    expect(await screen.findByText(/max open positions \(5\) reached/i)).toBeInTheDocument();
-    expect(screen.getByText('Dry run')).toBeInTheDocument();
+    expect((await screen.findAllByText(/max open positions \(5\) reached/i)).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Dry run').length).toBeGreaterThan(0);
 
     // Today only: fewer trades than the week.
     const week = Number(screen.getByRole('tab', { name: /closed trades/i }).textContent!.match(/\((\d+)\)/)![1]);
@@ -186,30 +198,38 @@ describe('App (mock backend)', () => {
   it('shows setup steps when nothing is configured', async () => {
     render(<App backend={createMockBackend({ autoplay: false, configured: false, signedIn: false })} />);
     expect(await screen.findByText(/finish setting up/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /start dry run/i })).toBeDisabled();
+    expect(screen.getByText(/set up a master and its followers/i)).toBeInTheDocument();
+    // Nothing to start until a copy set exists.
+    expect(screen.queryByRole('button', { name: /start dry run/i })).not.toBeInTheDocument();
   });
 
   it('saves edited copy settings', async () => {
     const backend = createMockBackend({ autoplay: false });
     render(<App backend={backend} />);
     await userEvent.click(await screen.findByText('Copy settings'));
-    const card = await screen.findByTestId(`follower-${MOCK_LOGINS.followerA}`);
-    const multiplier = within(card).getByLabelText(/lot multiplier/i);
+    const row = await screen.findByTestId(`follower-${MOCK_LOGINS.followerA}`);
+    const multiplier = within(row).getByLabelText(/lot multiplier/i);
     await userEvent.clear(multiplier);
     await userEvent.type(multiplier, '0.25');
     await userEvent.click(screen.getByRole('button', { name: /^save$/i }));
     await waitFor(async () => {
       const saved = await backend.settings();
-      expect(saved?.followers.find((f) => f.login === MOCK_LOGINS.followerA)?.multiplier).toBe(0.25);
+      expect(saved?.sets[0].followers.find((f) => f.login === MOCK_LOGINS.followerA)?.multiplier).toBe(0.25);
     });
+    // The second set is saved unchanged.
+    expect((await backend.settings())?.sets[1].master).toBe(MOCK_LOGINS.master2);
   });
 
   it('saves a renamed account and shows the name on the dashboard', async () => {
     const backend = createMockBackend({ autoplay: false });
     render(<App backend={backend} />);
     await userEvent.click(await screen.findByText('Copy settings'));
-    const card = await screen.findByTestId(`follower-${MOCK_LOGINS.followerB}`);
-    await userEvent.type(within(card).getByLabelText('Name'), 'Swing 200k');
+    const row = await screen.findByTestId(`follower-${MOCK_LOGINS.followerB}`);
+    // The rest of a follower's settings are in a dialog.
+    await userEvent.click(within(row).getByRole('button', { name: `Edit follower ${MOCK_LOGINS.followerB}` }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Name'), 'Swing 200k');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
     await userEvent.click(screen.getByRole('button', { name: /^save$/i }));
     await waitFor(async () => expect((await backend.settings())?.names?.[String(MOCK_LOGINS.followerB)]).toBe('Swing 200k'));
     // Existing names are kept.
@@ -243,21 +263,22 @@ describe('App (mock backend)', () => {
     render(<App backend={createMockBackend({ autoplay: false })} />);
     await userEvent.click(await screen.findByText('Settings'));
     const iris = await screen.findByTestId('palette-iris');
-    expect(screen.getByTestId('palette-indigo')).toHaveAttribute('aria-pressed', 'true');
+    // Cream · Lavender is the default.
+    expect(screen.getByTestId('palette-cream')).toHaveAttribute('aria-pressed', 'true');
     await userEvent.click(iris);
     expect(iris).toHaveAttribute('aria-pressed', 'true');
-    expect(window.localStorage.getItem('copier.palette')).toBe('iris');
+    expect(window.localStorage.getItem('copier.palette.v2')).toBe('iris');
   });
 
   it('blocks saving an invalid multiplier', async () => {
     const backend = createMockBackend({ autoplay: false });
     render(<App backend={backend} />);
     await userEvent.click(await screen.findByText('Copy settings'));
-    const card = await screen.findByTestId(`follower-${MOCK_LOGINS.followerA}`);
-    const multiplier = within(card).getByLabelText(/lot multiplier/i);
+    const row = await screen.findByTestId(`follower-${MOCK_LOGINS.followerA}`);
+    const multiplier = within(row).getByLabelText(/lot multiplier/i);
     await userEvent.clear(multiplier);
     await userEvent.click(screen.getByRole('button', { name: /^save$/i }));
-    expect(await within(card).findByText('Must be greater than 0')).toBeInTheDocument();
-    expect((await backend.settings())?.followers[0].multiplier).toBe(1);
+    expect(await within(row).findByText('Must be greater than 0')).toBeInTheDocument();
+    expect((await backend.settings())?.sets[0].followers[0].multiplier).toBe(1);
   });
 });

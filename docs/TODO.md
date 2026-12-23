@@ -57,7 +57,7 @@ Dry-run session on 2026-12-21 (US100.cash, FTMO demo): `copier run` + `copier wa
 - [x] Dashboard account cards combine balance, equity, today's P/L and the FTMO meters for every account (master included), computed by the account monitor whether the copier runs or not. History page with live/dry-run, follower and period filters; records in `history.db` (`history.rs`). P/L comes from the copies' closing deals; copies that closed while the copier was off are marked without a result.
 - [x] Equity (not just balance) on account cards, updated live: an account monitor (its own read-only connection) polls unrealized P/L every second and takes balance changes from trader updates and deals.
 - [ ] Store credentials and token in the OS keychain (Windows Credential Manager) instead of JSON files.
-- [ ] Decide whether to keep all four color palettes (Slate·Indigo is the default).
+- [x] New default palette Cream · Lavender (v0.4.0); the four earlier palettes stay selectable.
 
 ## 7. Windows build
 

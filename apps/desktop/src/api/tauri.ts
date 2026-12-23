@@ -4,7 +4,7 @@ import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart';
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import type { Backend, BackendHandlers } from './backend';
-import type { AccountLive, ActivityEntry, CopierStatus, EngineSnapshot } from './types';
+import type { AccountLive, ActivityEntry, CopierStatus, SetSnapshot } from './types';
 
 /** Must match `events` in src-tauri/src/lib.rs. */
 const EVENTS = { activity: 'copier:activity', snapshot: 'copier:snapshot', status: 'copier:status', accounts: 'copier:accounts' } as const;
@@ -25,9 +25,9 @@ export const tauriBackend: Backend = {
   accounts: () => invoke('accounts'),
   settings: () => invoke('settings'),
   saveSettings: (settings) => invoke('save_settings', { settings }),
-  start: (live, confirmLogin) => invoke('start_copier', { live, confirmLogin: confirmLogin ?? null }),
-  stop: () => invoke('stop_copier'),
-  panic: () => invoke('panic_copier'),
+  start: (master, live) => invoke('start_copier', { master, live }),
+  stop: (master) => invoke('stop_copier', { master }),
+  panic: (master) => invoke('panic_copier', { master }),
   status: () => invoke('status'),
   snapshot: () => invoke('snapshot'),
   activity: () => invoke('activity'),
@@ -47,7 +47,7 @@ export const tauriBackend: Backend = {
   async subscribe(h: BackendHandlers) {
     const unlisten = await Promise.all([
       listen<ActivityEntry>(EVENTS.activity, (e) => h.activity?.(e.payload)),
-      listen<EngineSnapshot>(EVENTS.snapshot, (e) => h.snapshot?.(e.payload)),
+      listen<SetSnapshot>(EVENTS.snapshot, (e) => h.snapshot?.(e.payload)),
       listen<CopierStatus>(EVENTS.status, (e) => h.status?.(e.payload)),
       listen<AccountLive[]>(EVENTS.accounts, (e) => h.accounts?.(e.payload)),
     ]);

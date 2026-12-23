@@ -151,7 +151,7 @@ function TokenExpiryInfo({ token }: { token: TokenStatus }) {
 }
 
 function SignInCard({ signedIn, token, canSignIn, onChanged }: { signedIn: boolean; token: TokenStatus | null; canSignIn: boolean; onChanged(): void }) {
-  const { backend, status, refreshAccounts } = useCopier();
+  const { backend, summary, refreshAccounts } = useCopier();
   const [waiting, setWaiting] = useState(false);
   const [pasted, setPasted] = useState('');
   const [pasteError, setPasteError] = useState<string | null>(null);
@@ -206,7 +206,7 @@ function SignInCard({ signedIn, token, canSignIn, onChanged }: { signedIn: boole
           {signedIn ? 'Sign in again' : 'Sign in with cTrader'}
         </Button>
         {signedIn && (
-          <Button variant="default" leftSection={<IconLogout size={16} />} onClick={signOut} disabled={status.state !== 'stopped'}>
+          <Button variant="default" leftSection={<IconLogout size={16} />} onClick={signOut} disabled={summary.running + summary.busy > 0}>
             Sign out
           </Button>
         )}

@@ -1,8 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
 import type { Backend } from '../api/backend';
 import { errorMessage } from '../api/backend';
-import type { AccountLive, AccountSummary, ActivityEntry, CopierSettings, CopierStatus, EngineSnapshot, Overview } from '../api/types';
-import { EMPTY_SNAPSHOT, STOPPED } from '../api/types';
+import type { AccountLive, AccountSummary, ActivityEntry, CopierSettings, CopierStatus, EngineSnapshot, Overview, SetSnapshot } from '../api/types';
+import { EMPTY_SNAPSHOT, stoppedStatus } from '../api/types';
 
 const ACTIVITY_LIMIT = 2000;
 /** Balances are reloaded this long after trade activity (lets bursts settle)… */
@@ -18,9 +18,11 @@ function changesBalances(e: ActivityEntry): boolean {
 interface State {
   loaded: boolean;
   overview: Overview | null;
-  status: CopierStatus;
+  /** Run state per copy set (by master login). */
+  statuses: Record<number, CopierStatus>;
   activity: ActivityEntry[];
-  snapshot: EngineSnapshot;
+  /** Positions per copy set (by master login). */
+  snapshots: Record<number, EngineSnapshot>;
   accounts: AccountSummary[] | null;
   /** Latest figures from the account monitor, by login. */
   live: Record<number, AccountLive>;
@@ -29,11 +31,11 @@ interface State {
 }
 
 type Action =
-  | { type: 'loaded'; overview: Overview; activity: ActivityEntry[]; snapshot: EngineSnapshot }
+  | { type: 'loaded'; overview: Overview; activity: ActivityEntry[]; snapshots: SetSnapshot[] }
   | { type: 'overview'; overview: Overview }
   | { type: 'status'; status: CopierStatus }
   | { type: 'activity'; entry: ActivityEntry }
-  | { type: 'snapshot'; snapshot: EngineSnapshot }
+  | { type: 'snapshot'; snapshot: SetSnapshot }
   | { type: 'accountsLoading' }
   | { type: 'accounts'; accounts: AccountSummary[] }
   | { type: 'accountsLive'; live: AccountLive[] }
@@ -43,33 +45,76 @@ type Action =
 const initial: State = {
   loaded: false,
   overview: null,
-  status: STOPPED,
+  statuses: {},
   activity: [],
-  snapshot: EMPTY_SNAPSHOT,
+  snapshots: {},
   accounts: null,
   live: {},
   accountsLoading: false,
   accountsError: null,
 };
 
-/** The newer of two statuses (replies to commands can arrive after newer events). */
-function newer(current: CopierStatus, next: CopierStatus): CopierStatus {
-  return next.seq >= current.seq ? next : current;
+/** Applies statuses that are newer than what is shown (replies to commands can arrive after newer events). */
+function withStatuses(current: Record<number, CopierStatus>, next: CopierStatus[]): Record<number, CopierStatus> {
+  const out = { ...current };
+  for (const s of next) {
+    const shown = out[s.master];
+    if (!shown || s.seq >= shown.seq) out[s.master] = s;
+  }
+  return out;
+}
+
+/** After an overview: its statuses, keeping sets that are still running but no longer configured. */
+function fromOverview(current: Record<number, CopierStatus>, overview: Overview): Record<number, CopierStatus> {
+  const merged = withStatuses(current, overview.statuses);
+  const listed = new Set(overview.statuses.map((s) => s.master));
+  return Object.fromEntries(Object.entries(merged).filter(([m, s]) => listed.has(Number(m)) || s.state !== 'stopped'));
+}
+
+/** Every set's positions together (for pages listing all positions). */
+export function mergeSnapshots(snapshots: Record<number, EngineSnapshot>): EngineSnapshot {
+  const all = Object.values(snapshots);
+  if (all.length === 0) return EMPTY_SNAPSHOT;
+  return {
+    mode: all.some((s) => s.mode === 'dryRun' && (s.master.length || s.masterOrders.length)) ? 'dryRun' : (all.find((s) => s.master.length)?.mode ?? all[0].mode),
+    master: all.flatMap((s) => s.master),
+    followers: all.flatMap((s) => s.followers),
+    masterOrders: all.flatMap((s) => s.masterOrders),
+    followerOrders: all.flatMap((s) => s.followerOrders),
+    risk: all.flatMap((s) => s.risk),
+    paused: all.some((s) => s.paused),
+  };
+}
+
+/** How many sets run, and how. */
+export interface RunSummary {
+  running: number;
+  live: number;
+  dryRun: number;
+  /** Starting or stopping. */
+  busy: number;
 }
 
 function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'loaded':
-      return { ...state, loaded: true, overview: action.overview, status: newer(state.status, action.overview.status), activity: action.activity, snapshot: action.snapshot };
+      return {
+        ...state,
+        loaded: true,
+        overview: action.overview,
+        statuses: fromOverview(state.statuses, action.overview),
+        activity: action.activity,
+        snapshots: { ...Object.fromEntries(action.snapshots.map((s) => [s.master, s.snapshot])), ...state.snapshots },
+      };
     case 'overview':
-      return { ...state, overview: action.overview, status: newer(state.status, action.overview.status) };
+      return { ...state, overview: action.overview, statuses: fromOverview(state.statuses, action.overview) };
     case 'status':
-      return { ...state, status: newer(state.status, action.status) };
+      return { ...state, statuses: withStatuses(state.statuses, [action.status]) };
     case 'activity':
       if (state.activity.some((e) => e.id === action.entry.id)) return state;
       return { ...state, activity: [...state.activity, action.entry].slice(-ACTIVITY_LIMIT) };
     case 'snapshot':
-      return { ...state, snapshot: action.snapshot };
+      return { ...state, snapshots: { ...state.snapshots, [action.snapshot.master]: action.snapshot.snapshot } };
     case 'accountsLoading':
       return { ...state, accountsLoading: true, accountsError: null };
     case 'accounts':
@@ -93,12 +138,18 @@ function reducer(state: State, action: Action): State {
 
 export interface CopierContextValue extends State {
   backend: Backend;
+  /** Every set's positions together. */
+  snapshot: EngineSnapshot;
+  summary: RunSummary;
+  statusOf(master: number): CopierStatus;
+  snapshotOf(master: number): EngineSnapshot;
   refreshOverview(): Promise<void>;
   refreshAccounts(): Promise<void>;
   saveSettings(settings: CopierSettings): Promise<void>;
-  start(live?: boolean, confirmLogin?: number): Promise<void>;
-  stop(): Promise<void>;
-  panic(): Promise<void>;
+  /** Starts one copy set (by its master's login), in dry run unless `live`. */
+  start(master: number, live?: boolean): Promise<void>;
+  stop(master: number): Promise<void>;
+  panic(master: number): Promise<void>;
 }
 
 const Ctx = createContext<CopierContextValue | null>(null);
@@ -178,9 +229,9 @@ export function CopierProvider({ backend, children }: { backend: Backend; childr
         status: (status) => dispatch({ type: 'status', status }),
         accounts: (live) => dispatch({ type: 'accountsLive', live }),
       });
-      const [overview, activity, snapshot] = await Promise.all([backend.overview(), backend.activity(), backend.snapshot()]);
+      const [overview, activity, snapshots] = await Promise.all([backend.overview(), backend.activity(), backend.snapshot()]);
       if (cancelled) return;
-      dispatch({ type: 'loaded', overview, activity, snapshot });
+      dispatch({ type: 'loaded', overview, activity, snapshots });
       if (overview.signedIn && overview.credentials.source !== 'none') void refreshAccounts();
     })();
     return () => {
@@ -189,27 +240,45 @@ export function CopierProvider({ backend, children }: { backend: Backend; childr
     };
   }, [backend, refreshAccounts, quietRefreshAccounts]);
 
+  const snapshot = useMemo(() => mergeSnapshots(state.snapshots), [state.snapshots]);
+  const summary = useMemo<RunSummary>(() => {
+    const all = Object.values(state.statuses);
+    const running = all.filter((s) => s.state === 'running');
+    return {
+      running: running.length,
+      live: running.filter((s) => s.mode === 'live').length,
+      dryRun: running.filter((s) => s.mode !== 'live').length,
+      busy: all.filter((s) => s.state === 'starting' || s.state === 'stopping').length,
+    };
+  }, [state.statuses]);
+
   const value = useMemo<CopierContextValue>(
     () => ({
       ...state,
       backend,
+      snapshot,
+      summary,
+      statusOf: (master) => state.statuses[master] ?? stoppedStatus(master),
+      snapshotOf: (master) => state.snapshots[master] ?? EMPTY_SNAPSHOT,
       refreshOverview,
       refreshAccounts,
       async saveSettings(settings) {
         await backend.saveSettings(settings);
         dispatch({ type: 'settings', settings });
+        // New or removed sets get (or lose) their status.
+        dispatch({ type: 'overview', overview: await backend.overview() });
       },
-      async start(live = false, confirmLogin) {
-        dispatch({ type: 'status', status: await backend.start(live, confirmLogin) });
+      async start(master, live = false) {
+        dispatch({ type: 'status', status: await backend.start(master, live) });
       },
-      async stop() {
-        dispatch({ type: 'status', status: await backend.stop() });
+      async stop(master) {
+        dispatch({ type: 'status', status: await backend.stop(master) });
       },
-      async panic() {
-        await backend.panic();
+      async panic(master) {
+        await backend.panic(master);
       },
     }),
-    [state, backend, refreshOverview, refreshAccounts],
+    [state, backend, snapshot, summary, refreshOverview, refreshAccounts],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

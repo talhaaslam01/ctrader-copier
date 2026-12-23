@@ -72,6 +72,7 @@ Implementation note: the Open API does not accept absolute SL/TP on market order
 
 ## 7. GUI
 
+- Copy sets: one or more masters, each with its own followers (an account belongs to one set); each set is started, stopped and paused on its own.
 - Accounts: master and followers, connection status, balance and equity.
 - Follower settings: multiplier, SL/TP mode, slippage pips, missed-trade pips, guards, caps, symbol filter, enable/disable.
 - Live positions with the master ↔ follower mapping.

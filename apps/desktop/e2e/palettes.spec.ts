@@ -3,6 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 const dir = process.env.SCREENSHOT_DIR ?? 'test-results/screens';
 const PALETTES = [
+  ['cream', 'Cream · Lavender'],
   ['indigo', 'Slate · Indigo'],
   ['blue', 'Slate · Blue'],
   ['iris', 'Mauve · Iris'],
@@ -31,10 +32,11 @@ async function contactSheet(page: Page, files: string[], titles: string[], out: 
 async function seed(page: Page) {
   await page.setViewportSize({ width: 1320, height: 860 });
   await page.goto('/?stepMs=250');
-  await page.getByRole('button', { name: 'Start dry run' }).click();
+  const set1 = page.getByTestId('set-5100001');
+  await set1.getByRole('button', { name: 'Start dry run' }).click();
   await expect(page.getByText(/master changed #1001/i).first()).toBeVisible({ timeout: 10_000 });
-  await page.getByRole('button', { name: 'Stop' }).click();
-  await expect(page.getByTestId('copier-state')).toHaveText('Stopped');
+  await set1.getByRole('button', { name: 'Stop' }).click();
+  await expect(page.getByTestId('state-5100001')).toHaveText('Stopped');
 }
 
 test('palette gallery', async ({ page }) => {

@@ -62,11 +62,12 @@ The access token lives in `token.json` in the data directory and is refreshed au
 ## Step 2: run the copier (dry-run)
 
 ```sh
-copier init --master <login>   # writes copier.toml (every other account becomes a follower)
+copier init --master <login>   # writes copier.toml (one copy set: every other account becomes a follower)
 copier run                     # DRY-RUN: shows what it would do, sends nothing
+copier run --set <login>       # with several copy sets: which one (by its master's login)
 ```
 
-`copier.toml` is in the data directory. It sets each follower's multiplier, `sl_tp_mode` (`relative` or `absolute`), `max_slippage_pips`, an optional `max_lots` cap and an optional `symbols` list.
+`copier.toml` is in the data directory. It holds one or more copy sets (`[[sets]]`, each a master with its `[[sets.followers]]`); an account can be in one set only. Each follower has a multiplier, `sl_tp_mode` (`relative` or `absolute`), `max_slippage_pips`, an optional `max_lots` cap, an optional `symbols` list and its FTMO loss limits. Files written by older versions (a single `master`) are read as one set.
 
 **Dry-run is the default and cannot be switched off from the settings file.** Sending real orders takes `copier run --live` *plus* typing the master login at the prompt.
 
@@ -86,7 +87,8 @@ npm run dev                # UI only, in a browser, with sample data (nothing co
 
 The app keeps its credentials, token and `copier.toml` in the same data directory as the CLI.
 - **Credentials:** environment variables (`.env`) take priority. Otherwise enter them under **Settings**; they're saved to `credentials.json` (owner-only permissions).
-- **Dry-run first:** the app always starts the copier in dry-run. **Go live…** requires typing the master login.
+- **Copy sets:** each set (a master and its followers) is started, stopped and paused (panic) on its own, in dry run or live.
+- **Dry-run first:** **Start dry run** is the normal start. **Go live…** asks for an explicit confirmation before a set sends real orders.
 
 ## Versions and releases
 

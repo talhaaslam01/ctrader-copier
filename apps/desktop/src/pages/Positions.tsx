@@ -132,7 +132,7 @@ const th = (label: string) => (
 );
 
 export function Positions() {
-  const { snapshot, status } = useCopier();
+  const { snapshot, summary } = useCopier();
   const header = (
     <PageHeader
       title="Positions"
@@ -148,9 +148,9 @@ export function Positions() {
         <Card py={64}>
           <EmptyState
             icon={<IconChartCandle size={36} stroke={1.4} />}
-            title={status.state === 'running' ? 'No open master positions or orders' : 'The copier is not running'}
+            title={summary.running ? 'No open master positions or orders' : 'No copy set is running'}
             description={
-              status.state === 'running' ? 'Positions and pending orders appear here as soon as the master places them.' : 'Start the copier from the dashboard to track positions.'
+              summary.running ? 'Positions and pending orders appear here as soon as a master places them.' : 'Start a copy set from the dashboard to track its positions.'
             }
           />
         </Card>

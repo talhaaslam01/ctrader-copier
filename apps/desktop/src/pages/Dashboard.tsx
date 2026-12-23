@@ -7,8 +7,10 @@ import { InfoNote } from '../components/InfoNote';
 import { AccountCardSkeleton, CardSkeleton, StatCardsSkeleton } from '../components/Skeletons';
 import { PageHeader } from '../components/PageHeader';
 import { StatCard } from '../components/StatCard';
+import type { AccountSummary } from '../api/types';
 import { accountName } from '../lib/accounts';
 import { averageLatency, ftmoResetLocalTime } from '../lib/format';
+import { roleOf, setLabel } from '../lib/sets';
 import { useNavigate } from '../nav';
 import { useCopier } from '../state/CopierContext';
 
@@ -19,7 +21,7 @@ function Onboarding() {
   const steps = [
     { done: overview.credentials.source !== 'none', text: 'Enter your cTrader Open API credentials', page: 'settings' as const },
     { done: overview.signedIn, text: 'Sign in with your cTrader ID', page: 'settings' as const },
-    { done: !!overview.settings, text: 'Choose the master and follower accounts', page: 'followers' as const },
+    { done: !!overview.settings?.sets.length, text: 'Set up a master and its followers', page: 'followers' as const },
   ];
   if (steps.every((s) => s.done)) return null;
   return (
@@ -42,32 +44,61 @@ function Onboarding() {
   );
 }
 
-const ROLE_ORDER = { master: 0, follower: 1, unused: 2 } as const;
-
 export function Dashboard() {
-  const { loaded, overview, accounts, live, accountsLoading, accountsError, refreshAccounts, snapshot, activity, status } = useCopier();
+  const { loaded, overview, accounts, live, accountsLoading, accountsError, refreshAccounts, snapshot, activity, summary, statusOf, snapshotOf } = useCopier();
   const navigate = useNavigate();
   const settings = overview?.settings ?? null;
+  const sets = settings?.sets ?? [];
   const latency = averageLatency(activity);
   const actions = activity.filter((e) => e.type === 'action').length;
   const simulated = snapshot.followers.filter((f) => f.simulated).length;
 
-  const role = (login: number | null): keyof typeof ROLE_ORDER =>
-    login == null || !settings ? 'unused' : login === settings.master ? 'master' : settings.followers.some((f) => f.login === login) ? 'follower' : 'unused';
-  const sorted = [...(accounts ?? [])].sort((a, b) => ROLE_ORDER[role(a.login)] - ROLE_ORDER[role(b.login)]);
+  const byLogin = new Map((accounts ?? []).filter((a) => a.login != null).map((a) => [a.login!, a]));
+  // Accounts grouped by set (master first), then the ones not in any set.
+  const groups: { key: string; title: string | null; accounts: AccountSummary[] }[] = sets.map((set) => ({
+    key: String(set.master),
+    title: setLabel(settings, set),
+    accounts: [set.master, ...set.followers.map((f) => f.login)].flatMap((l) => byLogin.get(l) ?? []),
+  }));
+  const others = (accounts ?? []).filter((a) => roleOf(settings, a.login) === 'unused');
+  if (others.length) groups.push({ key: 'others', title: sets.length ? 'Not in a copy set' : null, accounts: others });
+
+  const card = (a: AccountSummary) => {
+    const set = sets.find((s) => s.master === a.login || s.followers.some((f) => f.login === a.login));
+    const running = set ? statusOf(set.master).state === 'running' : false;
+    return (
+      <AccountCard
+        key={a.ctidTraderAccountId}
+        account={a}
+        live={a.login != null ? live[a.login] : undefined}
+        role={roleOf(settings, a.login)}
+        name={accountName(settings, a.login)}
+        follower={set?.followers.find((f) => f.login === a.login)}
+        guard={running && set ? snapshotOf(set.master).risk.find((r) => r.login === a.login) : undefined}
+      />
+    );
+  };
 
   return (
     <>
       <PageHeader title="Dashboard" description="Copier status, your accounts and recent activity." />
       <Onboarding />
       <Stack gap="xl">
-        {loaded ? <CopierControl /> : <CardSkeleton lines={2} />}
+        {!loaded ? (
+          <CardSkeleton lines={2} />
+        ) : sets.length ? (
+          <Stack gap="sm">
+            {sets.map((set) => (
+              <CopierControl key={set.master} set={set} />
+            ))}
+          </Stack>
+        ) : null}
 
         {!loaded ? (
           <StatCardsSkeleton />
         ) : (
           <SimpleGrid cols={{ base: 2, md: 4 }} spacing="md">
-            <StatCard label="Master positions" value={snapshot.master.length} icon={<IconChartCandle size={18} stroke={1.7} />} hint={status.state === 'running' ? 'Open now' : 'Copier stopped'} />
+            <StatCard label="Master positions" value={snapshot.master.length} icon={<IconChartCandle size={18} stroke={1.7} />} hint={summary.running ? 'Open now, all sets' : 'No set running'} />
             <StatCard
               label="Follower copies"
               value={snapshot.followers.length}
@@ -107,19 +138,20 @@ export function Dashboard() {
               </Text>
             )
           ) : (
-            <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
-              {sorted.map((a) => (
-                <AccountCard
-                  key={a.ctidTraderAccountId}
-                  account={a}
-                  live={a.login != null ? live[a.login] : undefined}
-                  role={role(a.login)}
-                  name={accountName(settings, a.login)}
-                  follower={settings?.followers.find((f) => f.login === a.login)}
-                  guard={status.state === 'running' ? snapshot.risk.find((r) => r.login === a.login) : undefined}
-                />
+            <Stack gap="lg">
+              {groups.map((g) => (
+                <div key={g.key} data-testid={`account-group-${g.key}`}>
+                  {g.title && groups.length > 1 && (
+                    <Text size="sm" fw={600} c="dimmed" mb={6}>
+                      {g.title}
+                    </Text>
+                  )}
+                  <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
+                    {g.accounts.map(card)}
+                  </SimpleGrid>
+                </div>
               ))}
-            </SimpleGrid>
+            </Stack>
           )}
         </div>
 

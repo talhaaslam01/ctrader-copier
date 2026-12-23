@@ -2,7 +2,7 @@
 // scripted stream of master trades. Used for UI development, tests and
 // screenshots. It never talks to cTrader.
 import type { Backend, BackendHandlers } from './backend';
-import { queryHistory, sampleHistory } from './mockHistory';
+import { mergeHistory, queryHistory, sampleHistory } from './mockHistory';
 import type {
   RiskStatus,
   AccountLive,
@@ -17,7 +17,7 @@ import type {
   OrderView,
   PositionView,
 } from './types';
-import { EMPTY_SNAPSHOT, STOPPED } from './types';
+import { EMPTY_SNAPSHOT, stoppedStatus } from './types';
 
 export interface MockOptions {
   /** Play scripted trades while the copier runs (off in tests). */
@@ -37,11 +37,16 @@ export interface MockOptions {
 const MASTER = 5100001;
 const FOLLOWER_A = 5100002;
 const FOLLOWER_B = 5100003;
+/** A second copy set: its own master and follower. */
+const MASTER_2 = 5100004;
+const FOLLOWER_C = 5100005;
 
 const ACCOUNTS: AccountSummary[] = [
   { login: MASTER, ctidTraderAccountId: 41000001, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 10391.5, equity: 10391.5, openPositions: 0, currency: 'USD', leverage: 100, error: null },
   { login: FOLLOWER_A, ctidTraderAccountId: 41000002, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 100000, equity: 98760.4, openPositions: 2, currency: 'USD', leverage: 100, error: null },
   { login: FOLLOWER_B, ctidTraderAccountId: 41000003, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 200000, equity: 191400, openPositions: 3, currency: 'USD', leverage: 100, error: null },
+  { login: MASTER_2, ctidTraderAccountId: 41000004, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 25120.75, equity: 25120.75, openPositions: 0, currency: 'USD', leverage: 100, error: null },
+  { login: FOLLOWER_C, ctidTraderAccountId: 41000005, environment: 'demo', broker: 'FTMO Platform', accountType: 'HEDGED', balance: 50480.2, equity: 50480.2, openPositions: 0, currency: 'USD', leverage: 100, error: null },
 ];
 
 /** Start of the FTMO day and account size of the sample accounts. */
@@ -49,6 +54,8 @@ const BASIS: Record<number, { dayStart: number; size: number; source: RiskStatus
   [MASTER]: { dayStart: 10_250, size: 10_000, source: 'initialDeposit' },
   [FOLLOWER_A]: { dayStart: 100_000, size: 100_000, source: 'settings' },
   [FOLLOWER_B]: { dayStart: 200_000, size: 200_000, source: 'settings' },
+  [MASTER_2]: { dayStart: 25_000, size: 25_000, source: 'initialDeposit' },
+  [FOLLOWER_C]: { dayStart: 50_000, size: 50_000, source: 'initialDeposit' },
 };
 
 /** Same rules as risk.rs (5% daily, 10% max, 1% buffer). */
@@ -78,12 +85,24 @@ export function mockRisk(balance: number, equity: number, b: { dayStart: number;
 }
 
 const SETTINGS: CopierSettings = {
-  master: MASTER,
-  followers: [
-    { login: FOLLOWER_A, enabled: true, multiplier: 1, sl_tp_mode: 'relative', max_slippage_pips: 3, missed_trade_max_pips: 3, max_lots: null, account_size: 100000, daily_loss_limit_pct: 5, max_loss_limit_pct: 10, loss_guard_buffer_pct: 1, max_open_positions: null, symbols: null },
-    { login: FOLLOWER_B, enabled: true, multiplier: 2, sl_tp_mode: 'absolute', max_slippage_pips: 2, missed_trade_max_pips: 5, max_lots: 1.5, account_size: 200000, daily_loss_limit_pct: 5, max_loss_limit_pct: 10, loss_guard_buffer_pct: 1, max_open_positions: 5, symbols: ['EURUSD', 'XAUUSD', 'US30'] },
+  sets: [
+    {
+      name: null,
+      master: MASTER,
+      followers: [
+        { login: FOLLOWER_A, enabled: true, multiplier: 1, sl_tp_mode: 'relative', max_slippage_pips: 3, missed_trade_max_pips: 3, max_lots: null, account_size: 100000, daily_loss_limit_pct: 5, max_loss_limit_pct: 10, loss_guard_buffer_pct: 1, max_open_positions: null, symbols: null },
+        { login: FOLLOWER_B, enabled: true, multiplier: 2, sl_tp_mode: 'absolute', max_slippage_pips: 2, missed_trade_max_pips: 5, max_lots: 1.5, account_size: 200000, daily_loss_limit_pct: 5, max_loss_limit_pct: 10, loss_guard_buffer_pct: 1, max_open_positions: 5, symbols: ['EURUSD', 'XAUUSD', 'US30'] },
+      ],
+    },
+    {
+      name: 'Swing accounts',
+      master: MASTER_2,
+      followers: [
+        { login: FOLLOWER_C, enabled: true, multiplier: 2, sl_tp_mode: 'relative', max_slippage_pips: 3, missed_trade_max_pips: 3, max_lots: null, account_size: null, daily_loss_limit_pct: 5, max_loss_limit_pct: 10, loss_guard_buffer_pct: 1, max_open_positions: null, symbols: null },
+      ],
+    },
   ],
-  names: { [MASTER]: 'FTMO 10k Challenge', [FOLLOWER_A]: 'Funded 100k' },
+  names: { [MASTER]: 'FTMO 10k Challenge', [FOLLOWER_A]: 'Funded 100k', [MASTER_2]: 'Swing 25k', [FOLLOWER_C]: 'Swing 50k' },
 };
 
 function pos(p: Partial<PositionView> & Pick<PositionView, 'login' | 'positionId' | 'symbol' | 'side' | 'lots'>): PositionView {
@@ -237,18 +256,26 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
   let tokenExpiresAtMs = Date.now() + (opts.tokenDaysLeft ?? 29) * 86_400_000;
   let settings: CopierSettings | null = opts.configured === false ? null : structuredClone(SETTINGS);
   let credentials: CredentialsInfo = { source: 'file', clientId: '12345_demoClientId', redirectUri: 'http://localhost:8765/callback', hasSecret: true };
-  let status: CopierStatus = STOPPED;
-  let snapshot: EngineSnapshot = EMPTY_SNAPSHOT;
+  // Per copy set (by master login), like the app.
+  const statuses: Record<number, CopierStatus> = {};
+  const snapshots: Record<number, EngineSnapshot> = {};
+  const pausedSets = new Set<number>();
+  let seq = 0;
+  const statusOf = (master: number): CopierStatus => statuses[master] ?? stoppedStatus(master);
+  const anyRunning = () => Object.values(statuses).some((s) => s.state !== 'stopped');
   let activity: ActivityEntry[] = [];
   let nextId = 1;
   let timer: ReturnType<typeof setInterval> | null = null;
   let sim: Sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: 1 };
   let stepIndex = 0;
   const listeners = new Set<BackendHandlers>();
-  const history = sampleHistory(MASTER, [
-    { login: FOLLOWER_A, multiplier: 1 },
-    { login: FOLLOWER_B, multiplier: 2 },
-  ]);
+  const history = mergeHistory(
+    sampleHistory(MASTER, [
+      { login: FOLLOWER_A, multiplier: 1 },
+      { login: FOLLOWER_B, multiplier: 2 },
+    ]),
+    sampleHistory(MASTER_2, [{ login: FOLLOWER_C, multiplier: 2 }], Date.now(), 11),
+  );
   const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
 
   const push = (event: EngineEvent, timeMs = Date.now()) => {
@@ -257,11 +284,15 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
     listeners.forEach((l) => l.activity?.(entry));
   };
   const setStatus = (s: Omit<CopierStatus, 'seq'>) => {
-    status = { ...s, seq: status.seq + 1 };
-    listeners.forEach((l) => l.status?.(status));
+    const next = { ...s, seq: ++seq };
+    statuses[s.master] = next;
+    listeners.forEach((l) => l.status?.(next));
+    return next;
   };
-  let paused = false;
-  const risk = (): EngineSnapshot['risk'] => [
+  const risk = (master: number): EngineSnapshot['risk'] =>
+    master === MASTER_2
+      ? [{ login: FOLLOWER_C, ...mockRisk(50480.2, 50480.2, BASIS[FOLLOWER_C]) }]
+      : [
     { login: FOLLOWER_A, balance: 100000, equity: 98760.4, dayStartBalance: 100000, accountSize: 100000, accountSizeSource: 'initialDeposit', dailyFloor: 95000, maxFloor: 90000, dailyUsedPct: 24.8, maxUsedPct: 12.4, blocked: null },
     {
       login: FOLLOWER_B,
@@ -277,25 +308,29 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
       blocked: 'daily loss guard: equity 191400.00 is within 1% of the 5% daily loss limit (floor 190000.00)',
     },
   ];
-  const publish = (mode: Mode) => {
-    snapshot = {
-      risk: status.state === 'running' ? risk() : [],
-      paused,
-      mode,
-      master: structuredClone(sim.master),
-      followers: structuredClone(sim.followers),
-      masterOrders: structuredClone(sim.masterOrders),
-      followerOrders: structuredClone(sim.followerOrders),
+  /** Publishes a set's positions; the scripted demo trades belong to the first set. */
+  const publish = (master: number) => {
+    const status = statusOf(master);
+    const scripted = master === MASTER;
+    const snapshot: EngineSnapshot = {
+      risk: status.state === 'running' ? risk(master) : [],
+      paused: pausedSets.has(master),
+      mode: status.mode ?? 'dryRun',
+      master: scripted ? structuredClone(sim.master) : [],
+      followers: scripted ? structuredClone(sim.followers) : [],
+      masterOrders: scripted ? structuredClone(sim.masterOrders) : [],
+      followerOrders: scripted ? structuredClone(sim.followerOrders) : [],
     };
-    listeners.forEach((l) => l.snapshot?.(snapshot));
+    snapshots[master] = snapshot;
+    listeners.forEach((l) => l.snapshot?.({ master, snapshot }));
   };
   const step = () => {
-    const mode = status.mode ?? 'dryRun';
+    const mode = statusOf(MASTER).mode ?? 'dryRun';
     const events = SCRIPT[stepIndex % SCRIPT.length](mode, sim);
     stepIndex++;
     if (stepIndex % SCRIPT.length === 0) sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: sim.nextSimId };
     events.forEach((e) => push(e));
-    publish(mode);
+    publish(MASTER);
     const live = liveNow();
     listeners.forEach((l) => l.accounts?.(live));
   };
@@ -304,8 +339,9 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
     // Open positions make the equity drift.
     const drift = sim.master.length ? Math.round(Math.sin(stepIndex) * 4200) / 100 : 0;
     const open = (login: number) => (login === MASTER ? sim.master.length : sim.followers.filter((f) => f.login === login).length);
+    const scripted = new Set([MASTER, FOLLOWER_A, FOLLOWER_B]);
     return ACCOUNTS.map((a) => {
-      const equity = Math.round((a.equity! + drift) * 100) / 100;
+      const equity = Math.round((a.equity! + (scripted.has(a.login!) ? drift : 0)) * 100) / 100;
       return { login: a.login!, balance: a.balance!, equity, openPositions: open(a.login!), risk: mockRisk(a.balance!, equity, BASIS[a.login!]) };
     });
   };
@@ -363,7 +399,7 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
     async overview() {
       await delay(40);
       const token = signedIn ? { expiresAtMs: tokenExpiresAtMs, renewWithinDays: 7 } : null;
-      return { dataDir: '~/.local/share/ctrader-copier (demo)', credentials, signedIn, token, settings, status };
+      return { dataDir: '~/.local/share/ctrader-copier (demo)', credentials, signedIn, token, settings, statuses: (settings?.sets ?? []).map((s) => statusOf(s.master)) };
     },
     async credentials() {
       return credentials;
@@ -385,7 +421,7 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
     },
     async cancelSignIn() {},
     async signOut() {
-      if (status.state !== 'stopped') throw 'stop the copier before signing out';
+      if (anyRunning()) throw 'stop every copy set before signing out';
       signedIn = false;
     },
     async accounts() {
@@ -398,62 +434,74 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
     },
     async saveSettings(next) {
       await delay();
-      if (next.followers.some((f) => f.login === next.master)) throw `copier.toml: follower ${next.master} is also the master`;
-      if (next.followers.some((f) => !(f.multiplier > 0))) throw 'copier.toml: multiplier must be > 0';
+      const logins = next.sets.flatMap((s) => [s.master, ...s.followers.map((f) => f.login)]);
+      const twice = logins.find((l, i) => logins.indexOf(l) !== i);
+      if (twice != null) throw `copier.toml: account ${twice} can only be in one set`;
+      if (next.sets.some((s) => s.followers.some((f) => !(f.multiplier > 0)))) throw 'copier.toml: multiplier must be > 0';
       if (Object.values(next.names ?? {}).some((n) => n.length > 60)) throw 'copier.toml: names must be at most 60 characters';
       settings = structuredClone(next);
     },
-    async start(live, confirmLogin) {
-      if (!settings) throw 'set up the master and followers first';
-      if (live && confirmLogin !== settings.master) throw `live mode not started: type the master login (${settings.master}) to confirm`;
-      if (status.state !== 'stopped') throw 'the copier is already running';
+    async start(master, live) {
+      const set = settings?.sets.find((s) => s.master === master);
+      if (!set) throw `there is no copy set with master ${master}`;
+      const current = statusOf(master);
+      if (current.state === 'stopping') throw 'this set is still stopping';
+      if (current.state !== 'stopped') throw 'this set is already running';
       const mode: Mode = live ? 'live' : 'dryRun';
-      setStatus({ state: 'starting', mode, error: null, startedAtMs: null });
+      setStatus({ master, state: 'starting', mode, error: null, startedAtMs: null });
       await delay(600);
-      setStatus({ state: 'running', mode, error: null, startedAtMs: Date.now() });
-      sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: 1 };
-      stepIndex = 0;
-      push({ type: 'started', mode, masterLogin: settings.master, followers: settings.followers.filter((f) => f.enabled).map((f) => f.login), masterPositions: 0, linkedPositions: 0 });
-      publish(mode);
-      if (autoplay) {
-        timer = setInterval(step, stepMs);
-        setTimeout(step, 400);
+      const running = setStatus({ master, state: 'running', mode, error: null, startedAtMs: Date.now() });
+      pausedSets.delete(master);
+      push({ type: 'started', mode, masterLogin: master, followers: set.followers.filter((f) => f.enabled).map((f) => f.login), masterPositions: 0, linkedPositions: 0 });
+      if (master === MASTER) {
+        sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: 1 };
+        stepIndex = 0;
+        if (autoplay) {
+          timer = setInterval(step, stepMs);
+          setTimeout(step, 400);
+        }
       }
-      return status;
+      publish(master);
+      return running;
     },
-    async panic() {
-      if (status.state !== 'running') throw 'the copier is not running';
-      if (timer) clearInterval(timer);
-      timer = null;
-      paused = true;
-      const n = sim.followers.length + sim.followerOrders.length;
-      sim = { ...sim, followers: [], followerOrders: [] };
-      push({ type: 'warning', message: `PANIC: closing ${n} copied position(s)/order(s) and pausing copying until restart` });
-      publish(status.mode ?? 'dryRun');
-    },
-    async stop() {
-      if (status.state === 'stopped' || status.state === 'stopping') return status;
-      // Like the app: "stopping" at once, "stopped" once the current step is
-      // done, and the reply to this call may arrive after the "stopped" event.
-      setStatus({ ...status, state: 'stopping' });
-      const reply = status;
-      setTimeout(() => {
+    async panic(master) {
+      if (statusOf(master).state !== 'running') throw 'this set is not running';
+      pausedSets.add(master);
+      let n = 0;
+      if (master === MASTER) {
         if (timer) clearInterval(timer);
         timer = null;
-        paused = false;
-        sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: 1 };
-        snapshot = EMPTY_SNAPSHOT;
-        listeners.forEach((l) => l.snapshot?.(snapshot));
-        setStatus(STOPPED);
+        n = sim.followers.length + sim.followerOrders.length;
+        sim = { ...sim, followers: [], followerOrders: [] };
+      }
+      push({ type: 'warning', message: `PANIC: closing ${n} copied position(s)/order(s) and pausing copying until restart` });
+      publish(master);
+    },
+    async stop(master) {
+      const current = statusOf(master);
+      if (current.state === 'stopped' || current.state === 'stopping') return current;
+      // Like the app: "stopping" at once, "stopped" once the current step is
+      // done, and the reply to this call may arrive after the "stopped" event.
+      const reply = setStatus({ ...current, state: 'stopping' });
+      setTimeout(() => {
+        if (master === MASTER) {
+          if (timer) clearInterval(timer);
+          timer = null;
+          sim = { master: [], followers: [], masterOrders: [], followerOrders: [], nextSimId: 1 };
+        }
+        pausedSets.delete(master);
+        snapshots[master] = EMPTY_SNAPSHOT;
+        listeners.forEach((l) => l.snapshot?.({ master, snapshot: EMPTY_SNAPSHOT }));
+        setStatus(stoppedStatus(master));
       }, 300);
       await delay(450);
       return reply;
     },
     async status() {
-      return status;
+      return (settings?.sets ?? []).map((s) => statusOf(s.master));
     },
     async snapshot() {
-      return snapshot;
+      return Object.entries(snapshots).map(([master, snapshot]) => ({ master: Number(master), snapshot }));
     },
     async activity() {
       return activity;
@@ -468,4 +516,4 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
 }
 
 /** Advances the mock by one scripted step (for tests and screenshots). */
-export const MOCK_LOGINS = { master: MASTER, followerA: FOLLOWER_A, followerB: FOLLOWER_B };
+export const MOCK_LOGINS = { master: MASTER, followerA: FOLLOWER_A, followerB: FOLLOWER_B, master2: MASTER_2, followerC: FOLLOWER_C };
