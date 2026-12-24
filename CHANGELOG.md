@@ -9,7 +9,7 @@ released once, when it first reaches `main` (see `scripts/bump-version.sh`).
 - "Realized today" on the cards counts closed trades only and no longer moves while a trade is open. The loss meters still follow equity, like FTMO.
 - Back and forward buttons at the top left of the window.
 - Opened from the tray, the app starts on the dashboard.
-- No browser menu on right-click.
+- No browser menu on right-click, except in text fields and on selected text (cut, copy, paste).
 
 ## [0.5.0] - 2026-12-24
 

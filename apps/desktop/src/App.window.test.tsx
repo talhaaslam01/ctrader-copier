@@ -109,10 +109,22 @@ describe('window and tray', () => {
     expect(await screen.findByText('Appearance')).toBeInTheDocument();
   });
 
-  it('has no right-click menu', () => {
+  it('has a right-click menu only in text fields', () => {
     render(<App backend={createMockBackend({ autoplay: false })} />);
-    // false: the default action was prevented.
+    // fireEvent returns false when the default action (the menu) was prevented.
     expect(fireEvent.contextMenu(screen.getByText('Settings'))).toBe(false);
+    const field = (html: string) => {
+      const host = document.body.appendChild(document.createElement('div'));
+      host.innerHTML = html;
+      const kept = fireEvent.contextMenu(host.firstElementChild!);
+      host.remove();
+      return kept;
+    };
+    expect(field('<input>')).toBe(true);
+    expect(field('<input type="password">')).toBe(true);
+    expect(field('<textarea></textarea>')).toBe(true);
+    expect(field('<input readonly>')).toBe(false);
+    expect(field('<input type="checkbox">')).toBe(false);
   });
 
   it('"Go live…" in the tray opens the confirmation; nothing starts by itself', async () => {

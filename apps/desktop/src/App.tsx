@@ -9,6 +9,7 @@ import { ColorSchemeToggle } from './components/ColorSchemeToggle';
 import { StatusBadge } from './components/StatusBadge';
 import { WindowButtons } from './components/WindowButtons';
 import { cssVariablesResolver } from './colors';
+import { keepsContextMenu } from './lib/contextMenu';
 import { NavContext, usePageHistory, type Page } from './nav';
 import { Activity } from './pages/Activity';
 import { Dashboard } from './pages/Dashboard';
@@ -79,9 +80,11 @@ function Shell() {
     };
   }, [backend, navigate]);
 
-  // No browser menu (Back, Reload, Print…) on right-click.
+  // No browser menu (Back, Reload, Print…) on right-click, except where it is useful.
   useEffect(() => {
-    const block = (e: MouseEvent) => e.preventDefault();
+    const block = (e: MouseEvent) => {
+      if (!keepsContextMenu(e)) e.preventDefault();
+    };
     document.addEventListener('contextmenu', block);
     return () => document.removeEventListener('contextmenu', block);
   }, []);

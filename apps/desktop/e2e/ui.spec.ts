@@ -98,3 +98,23 @@ test('every page renders without errors, in dark and light themes', async ({ pag
 
   expect(errors).toEqual([]);
 });
+
+test('right-click offers a menu on selected text only', async ({ page }) => {
+  await page.goto('/');
+  const heading = page.getByRole('heading', { name: 'Accounts' });
+  await expect(heading).toBeVisible();
+  // Registered after the app's own listener, so it sees what that decided.
+  await page.evaluate(() => {
+    document.addEventListener('contextmenu', (e) => {
+      document.title = e.defaultPrevented ? 'blocked' : 'menu';
+      e.preventDefault();
+    });
+  });
+  await heading.click({ button: 'right', position: { x: 10, y: 10 } });
+  await expect(page).toHaveTitle('blocked');
+  await heading.selectText();
+  await heading.click({ button: 'right', position: { x: 10, y: 10 } });
+  await expect(page).toHaveTitle('menu');
+  await page.getByRole('heading', { name: 'Dashboard' }).click({ button: 'right', position: { x: 10, y: 10 } });
+  await expect(page).toHaveTitle('blocked');
+});
