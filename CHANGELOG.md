@@ -5,6 +5,8 @@ released once, when it first reaches `main` (see `scripts/bump-version.sh`).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-24
+
 - Account cards show how far open positions are in profit or loss, per symbol: pips for FX, points for indices, metals, crypto and oil (cTrader's own pip for each symbol).
 - "Realized today" on the cards counts closed trades only and no longer moves while a trade is open. The loss meters still follow equity, like FTMO.
 - Back and forward buttons at the top left of the window.
