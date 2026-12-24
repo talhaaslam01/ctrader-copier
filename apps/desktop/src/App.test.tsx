@@ -120,13 +120,13 @@ describe('App (mock backend)', () => {
     const backend = createMockBackend({ autoplay: false });
     render(<App backend={backend} />);
     expect(await screen.findByText(String(MOCK_LOGINS.master))).toBeInTheDocument();
-    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10391.5, equity: 10379.25, openPositions: 1, risk: null }]);
+    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10391.5, equity: 10379.25, openPositions: 1, risk: null, moves: [] }]);
     expect(await screen.findByText(/Equity\s+10,379\.25/)).toBeInTheDocument();
     // Still open at exactly 0.00 floating P/L: the equity line stays.
-    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10391.5, equity: 10391.5, openPositions: 1, risk: null }]);
+    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10391.5, equity: 10391.5, openPositions: 1, risk: null, moves: [] }]);
     expect(await screen.findByText(/Equity\s+10,391\.50\s+\(0\.00\)/)).toBeInTheDocument();
     // Closed: the balance changes and the equity line goes away.
-    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10380.0, equity: 10380.0, openPositions: 0, risk: null }]);
+    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10380.0, equity: 10380.0, openPositions: 0, risk: null, moves: [] }]);
     expect(await screen.findByText(/10,380\.00/)).toBeInTheDocument();
     expect(screen.queryByText(/Equity\s+10,3/)).not.toBeInTheDocument();
   });
@@ -135,7 +135,7 @@ describe('App (mock backend)', () => {
     render(<App backend={createMockBackend({ autoplay: false })} />);
     // The master too, not only followers, and while the copier is stopped.
     const master = await screen.findByTestId(`account-${MOCK_LOGINS.master}`);
-    await waitFor(() => expect(within(master).getByTestId(`today-${MOCK_LOGINS.master}`)).toHaveTextContent('Today+141.50'));
+    await waitFor(() => expect(within(master).getByTestId(`today-${MOCK_LOGINS.master}`)).toHaveTextContent('Realized today+141.50'));
     expect(within(master).getByText('Within limits')).toBeInTheDocument();
     // Daily floor: 10,250 at the start of the day − 5% of the 10,000 account; max: 10,000 − 10%.
     expect(within(master).getByText('Limit at 9,750.00')).toBeInTheDocument();
@@ -148,15 +148,31 @@ describe('App (mock backend)', () => {
     expect(within(screen.getByTestId(`account-${MOCK_LOGINS.followerB}`)).getByText('Near a limit')).toBeInTheDocument();
   });
 
+  it('shows pips or points and only the realized P/L while in a trade', async () => {
+    const backend = createMockBackend({ autoplay: false });
+    render(<App backend={backend} />);
+    const card = await screen.findByTestId(`account-${MOCK_LOGINS.master}`);
+    const today = await within(card).findByTestId(`today-${MOCK_LOGINS.master}`);
+    const risk = { balance: 10391.5, equity: 10491.5, dayStartBalance: 10250, accountSize: 10000, accountSizeSource: 'initialDeposit' as const, dailyFloor: 9750, maxFloor: 9000, dailyUsedPct: 0, maxUsedPct: 0, blocked: null };
+    const live = { login: MOCK_LOGINS.master, balance: 10391.5, equity: 10491.5, openPositions: 2, risk };
+    backend.emitAccountsLive([{ ...live, moves: [{ symbol: 'EURUSD', distance: 12.3, unit: 'pips' }, { symbol: 'US100.cash', distance: -45, unit: 'points' }] }]);
+    const moves = await within(card).findByTestId('open-moves');
+    expect(moves).toHaveTextContent('EURUSD +12.3 pips');
+    expect(moves).toHaveTextContent('US100.cash -45.0 points');
+    expect(within(card).getByTestId('equity-line')).toHaveTextContent('(+100.00)');
+    expect(today).toHaveTextContent(/^Realized today\+141\.50$/);
+    backend.emitAccountsLive([{ ...live, equity: 10391.5, openPositions: 0, moves: [] }]);
+    await waitFor(() => expect(within(card).queryByTestId('open-moves')).not.toBeInTheDocument());
+  });
+
   it('warns on the card when the account size falls back to the balance at start', async () => {
     const backend = createMockBackend({ autoplay: false });
     render(<App backend={backend} />);
     await screen.findByTestId(`today-${MOCK_LOGINS.master}`);
     const risk = { balance: 10391.5, equity: 10391.5, dayStartBalance: 10391.5, accountSize: 10391.5, accountSizeSource: 'startingBalance' as const, dailyFloor: 9872, maxFloor: 9352, dailyUsedPct: 0, maxUsedPct: 0, blocked: null };
-    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10391.5, equity: 10391.5, openPositions: 0, risk }]);
+    backend.emitAccountsLive([{ login: MOCK_LOGINS.master, balance: 10391.5, equity: 10391.5, openPositions: 0, risk, moves: [] }]);
     expect(await screen.findByTestId(`size-warning-${MOCK_LOGINS.master}`)).toHaveTextContent('Set the account size in Copy settings');
-    // No open positions: today's P/L without the closed/open split.
-    expect(screen.getByTestId(`today-${MOCK_LOGINS.master}`)).toHaveTextContent(/^Today0\.00$/);
+    expect(screen.getByTestId(`today-${MOCK_LOGINS.master}`)).toHaveTextContent(/^Realized today0\.00$/);
   });
 
   it('shows the trade history from cTrader with totals, copies and missed copies', async () => {

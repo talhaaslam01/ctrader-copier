@@ -16,6 +16,7 @@ import type {
   Mode,
   OrderView,
   PositionView,
+  SymbolMove,
 } from './types';
 import { EMPTY_SNAPSHOT, stoppedStatus } from './types';
 
@@ -252,6 +253,8 @@ export type MockBackend = Backend & {
   emitAccountsLive(live: AccountLive[]): void;
   /** Test hook: chooses "Go live…" in the tray menu. */
   emitGoLive(master: number): void;
+  /** Test hook: opens the window from the tray. */
+  emitWindowShown(): void;
   /** Times the app was asked to restart. */
   readonly restarts: number[];
 };
@@ -346,9 +349,13 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
     const drift = sim.master.length ? Math.round(Math.sin(stepIndex) * 4200) / 100 : 0;
     const open = (login: number) => (login === MASTER ? sim.master.length : sim.followers.filter((f) => f.login === login).length);
     const scripted = new Set([MASTER, FOLLOWER_A, FOLLOWER_B]);
+    const moves = (login: number): SymbolMove[] => {
+      const symbols = [...new Set([...sim.master, ...sim.followers].filter((p) => p.login === login).map((p) => p.symbol))];
+      return symbols.sort().map((symbol) => ({ symbol, distance: Math.round(drift * 5) / 10, unit: symbol === 'XAUUSD' ? 'points' : 'pips' }));
+    };
     return ACCOUNTS.map((a) => {
       const equity = Math.round((a.equity! + (scripted.has(a.login!) ? drift : 0)) * 100) / 100;
-      return { login: a.login!, balance: a.balance!, equity, openPositions: open(a.login!), risk: mockRisk(a.balance!, equity, BASIS[a.login!]) };
+      return { login: a.login!, balance: a.balance!, equity, openPositions: open(a.login!), risk: mockRisk(a.balance!, equity, BASIS[a.login!]), moves: moves(a.login!) };
     });
   };
 
@@ -362,6 +369,7 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
   let autostart = false;
   let updateReady = false;
   const restarts: number[] = [];
+  const windowShownHandlers = new Set<() => void>();
   let maximized = false;
   const maximizedHandlers = new Set<(maximized: boolean) => void>();
   return {
@@ -385,8 +393,10 @@ export function createMockBackend(opts: MockOptions = {}): MockBackend {
       restarts.push(Date.now());
     },
     async uiReady() {},
-    async onWindowShown() {
-      return () => {};
+    emitWindowShown: () => windowShownHandlers.forEach((h) => h()),
+    async onWindowShown(handler) {
+      windowShownHandlers.add(handler);
+      return () => windowShownHandlers.delete(handler);
     },
     window: {
       async minimize() {},

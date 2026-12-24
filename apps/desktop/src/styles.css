@@ -79,6 +79,11 @@ body {
   user-select: none;
   cursor: default;
 }
+/* Back and forward: just dimmed when there is nowhere to go. */
+.nav-arrow[data-disabled] {
+  background: transparent;
+  opacity: 0.4;
+}
 .window-buttons {
   display: flex;
   height: 100%;

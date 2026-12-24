@@ -1,7 +1,7 @@
-import { AppShell, Badge, Box, Group, MantineProvider, NavLink, ScrollArea, Stack, Text, useComputedColorScheme } from '@mantine/core';
+import { ActionIcon, AppShell, Badge, Box, Group, MantineProvider, NavLink, ScrollArea, Stack, Text, useComputedColorScheme } from '@mantine/core';
 import { Notifications } from '@mantine/notifications';
-import { IconActivity, IconChartCandle, IconHistory, IconLayoutDashboard, IconSettings, IconUsersGroup } from '@tabler/icons-react';
-import { useEffect, useState } from 'react';
+import { IconActivity, IconArrowLeft, IconArrowRight, IconChartCandle, IconHistory, IconLayoutDashboard, IconSettings, IconUsersGroup } from '@tabler/icons-react';
+import { useEffect } from 'react';
 import type { Backend } from './api/backend';
 import { AlertsListener } from './components/AlertsListener';
 import { AppLogo } from './components/AppLogo';
@@ -9,7 +9,7 @@ import { ColorSchemeToggle } from './components/ColorSchemeToggle';
 import { StatusBadge } from './components/StatusBadge';
 import { WindowButtons } from './components/WindowButtons';
 import { cssVariablesResolver } from './colors';
-import { NavContext, type Page } from './nav';
+import { NavContext, usePageHistory, type Page } from './nav';
 import { Activity } from './pages/Activity';
 import { Dashboard } from './pages/Dashboard';
 import { Followers } from './pages/Followers';
@@ -54,17 +54,21 @@ function playOpening() {
 }
 
 function Shell() {
-  const [page, setPage] = useState<Page>('dashboard');
+  const { page, navigate, back, forward, canGoBack, canGoForward } = usePageHistory('dashboard');
   const { backend, snapshot, goLiveRequest } = useCopier();
   const update = useUpdate();
   const counts: Partial<Record<Page, number>> = { positions: snapshot.master.length || undefined };
 
-  // Shell has rendered: show the window (it starts hidden).
+  // Shell has rendered: show the window (it starts hidden). Reopened from the
+  // tray, it starts on the dashboard; Back returns to the earlier page.
   useEffect(() => {
     let stop: (() => void) | undefined;
     let gone = false;
     void (async () => {
-      const unsubscribe = await backend.onWindowShown(playOpening);
+      const unsubscribe = await backend.onWindowShown(() => {
+        navigate('dashboard');
+        playOpening();
+      });
       if (gone) unsubscribe();
       else stop = unsubscribe;
       await backend.uiReady();
@@ -73,20 +77,35 @@ function Shell() {
       gone = true;
       stop?.();
     };
-  }, [backend]);
+  }, [backend, navigate]);
+
+  // No browser menu (Back, Reload, Print…) on right-click.
+  useEffect(() => {
+    const block = (e: MouseEvent) => e.preventDefault();
+    document.addEventListener('contextmenu', block);
+    return () => document.removeEventListener('contextmenu', block);
+  }, []);
 
   // "Go live…" in the tray: the dashboard's set card asks for confirmation.
   useEffect(() => {
-    if (goLiveRequest !== null) setPage('dashboard');
-  }, [goLiveRequest]);
+    if (goLiveRequest !== null) navigate('dashboard');
+  }, [goLiveRequest, navigate]);
 
   return (
-    <NavContext.Provider value={setPage}>
+    <NavContext.Provider value={navigate}>
       <AppShell header={{ height: HEADER }} navbar={{ width: 236, breakpoint: 0 }} padding={0}>
         {/* Also the window's title bar: drag to move, double-click to maximize. Above dialogs, so the window can always be moved and closed. */}
         <AppShell.Header className="title-bar" zIndex={400} data-tauri-drag-region="deep">
-          <Group h="100%" pl="md" justify="space-between" wrap="nowrap">
+          <Group h="100%" pl="xs" justify="space-between" wrap="nowrap">
             <Group gap={10} wrap="nowrap">
+              <Group gap={2} wrap="nowrap">
+                <ActionIcon variant="subtle" color="gray" aria-label="Back" title="Back" disabled={!canGoBack} className="nav-arrow" onClick={back}>
+                  <IconArrowLeft size={18} stroke={1.7} />
+                </ActionIcon>
+                <ActionIcon variant="subtle" color="gray" aria-label="Forward" title="Forward" disabled={!canGoForward} className="nav-arrow" onClick={forward}>
+                  <IconArrowRight size={18} stroke={1.7} />
+                </ActionIcon>
+              </Group>
               <AppLogo size={24} />
               <Text fw={600} size="md">
                 cTrader Copier
@@ -114,7 +133,7 @@ function Shell() {
                   label={p.label}
                   leftSection={<p.icon size={19} stroke={1.7} />}
                   active={page === p.id}
-                  onClick={() => setPage(p.id)}
+                  onClick={() => navigate(p.id)}
                   variant="subtle"
                   rightSection={
                     counts[p.id] ? (
@@ -130,7 +149,7 @@ function Shell() {
           <AppShell.Section>
             <Stack gap={4} px="sm" py="xs">
               {update.result?.updateAvailable && update.result.latest && (
-                <Badge color="brand" variant="light" style={{ cursor: 'pointer' }} onClick={() => setPage('settings')} data-testid="update-badge">
+                <Badge color="brand" variant="light" style={{ cursor: 'pointer' }} onClick={() => navigate('settings')} data-testid="update-badge">
                   {update.result.ready ? 'Restart to update' : update.installing ? 'Updating' : 'Update available'} · v{update.result.latest.version}
                 </Badge>
               )}

@@ -5,6 +5,12 @@ released once, when it first reaches `main` (see `scripts/bump-version.sh`).
 
 ## [Unreleased]
 
+- Account cards show how far open positions are in profit or loss, per symbol: pips for FX, points for indices, metals, crypto and oil (cTrader's own pip for each symbol).
+- "Realized today" on the cards counts closed trades only and no longer moves while a trade is open. The loss meters still follow equity, like FTMO.
+- Back and forward buttons at the top left of the window.
+- Opened from the tray, the app starts on the dashboard.
+- No browser menu on right-click.
+
 ## [0.5.0] - 2026-12-24
 
 - One theme: cool greys with the indigo accent. Dark mode is a dark grey instead of near-black; the other palettes are gone.

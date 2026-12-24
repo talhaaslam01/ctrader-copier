@@ -240,6 +240,23 @@ impl Client {
         Ok(res.symbol)
     }
 
+    /// Starts live price events (`ServerEvent::Spot`) for symbols. The first
+    /// event carries the latest prices, even while the market is closed.
+    pub async fn subscribe_spots(&self, account_id: i64, symbol_ids: Vec<i64>) -> Result<()> {
+        let _: proto::ProtoOaSubscribeSpotsRes = self
+            .request(proto::ProtoOaSubscribeSpotsReq { ctid_trader_account_id: account_id, symbol_id: symbol_ids, ..Default::default() })
+            .await?;
+        Ok(())
+    }
+
+    /// Stops live price events for symbols.
+    pub async fn unsubscribe_spots(&self, account_id: i64, symbol_ids: Vec<i64>) -> Result<()> {
+        let _: proto::ProtoOaUnsubscribeSpotsRes = self
+            .request(proto::ProtoOaUnsubscribeSpotsReq { ctid_trader_account_id: account_id, symbol_id: symbol_ids, ..Default::default() })
+            .await?;
+        Ok(())
+    }
+
     /// Opts in to the newer execution event types (break-even set/updated/
     /// cleared/triggered) on top of the classic ones.
     pub async fn subscribe_all_execution_events(&self, account_id: i64) -> Result<()> {

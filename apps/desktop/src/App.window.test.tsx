@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockBackend, MOCK_LOGINS } from './api/mock';
@@ -76,6 +76,43 @@ describe('window and tray', () => {
     expect(await screen.findByRole('button', { name: 'Maximize' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('goes back and forward through the visited pages', async () => {
+    render(<App backend={createMockBackend({ autoplay: false })} />);
+    const back = screen.getByRole('button', { name: 'Back' });
+    const forward = screen.getByRole('button', { name: 'Forward' });
+    expect(back).toBeDisabled();
+    expect(forward).toBeDisabled();
+    await userEvent.click(screen.getByText('Settings'));
+    await userEvent.click(screen.getByText('Copy settings'));
+    await userEvent.click(back);
+    expect(await screen.findByText('Appearance')).toBeInTheDocument();
+    await userEvent.click(back);
+    expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeInTheDocument();
+    expect(back).toBeDisabled();
+    await userEvent.click(forward);
+    expect(await screen.findByText('Appearance')).toBeInTheDocument();
+    // Opening another page drops what was ahead.
+    await userEvent.click(screen.getByText('Activity'));
+    expect(forward).toBeDisabled();
+  });
+
+  it('opens on the dashboard from the tray; Back returns to the earlier page', async () => {
+    const backend = createMockBackend({ autoplay: false });
+    render(<App backend={backend} />);
+    await userEvent.click(screen.getByText('Settings'));
+    await screen.findByText('Appearance');
+    act(() => backend.emitWindowShown());
+    expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(await screen.findByText('Appearance')).toBeInTheDocument();
+  });
+
+  it('has no right-click menu', () => {
+    render(<App backend={createMockBackend({ autoplay: false })} />);
+    // false: the default action was prevented.
+    expect(fireEvent.contextMenu(screen.getByText('Settings'))).toBe(false);
   });
 
   it('"Go live…" in the tray opens the confirmation; nothing starts by itself', async () => {

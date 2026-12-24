@@ -7,6 +7,8 @@
 //! updates and deals, reads each account's start-of-day balance and first
 //! deposit (the FTMO account size), and reconnects on its own. The connection
 //! is shared ([`Hub`]) for other read-only requests such as the trade history.
+//! While positions are open it also follows their symbols' prices, to show how
+//! many pips or points they are in profit or loss.
 //! Only read-only requests.
 
 use std::collections::{HashMap, HashSet};
@@ -15,9 +17,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use copier_core::api::{Unrealized, money};
+use copier_core::copy::from_relative_units;
+use copier_core::engine::catalog::SymbolCatalog;
 use copier_core::engine::risk::{self, AccountSizeSource, RiskLimits, RiskStatus};
 use copier_core::engine::settings::{CopierSettings, FollowerSettings};
-use copier_core::{AppCredentials, Client, Environment, EventReceiver, ServerEvent, session};
+use copier_core::{AppCredentials, Client, Environment, EventReceiver, ServerEvent, proto, session};
 use serde::Serialize;
 
 use crate::service::Sink;
@@ -40,6 +44,48 @@ pub struct AccountLive {
     /// FTMO limits and today's start, once the start-of-day balance and the
     /// account size are known.
     pub risk: Option<RiskStatus>,
+    /// How far the open positions are in profit, per symbol.
+    pub moves: Vec<SymbolMove>,
+}
+
+/// Price distance from entry to now, positive in profit.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SymbolMove {
+    pub symbol: String,
+    /// Volume-weighted over the symbol's positions, to one decimal.
+    pub distance: f64,
+    pub unit: MoveUnit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MoveUnit {
+    Pips,
+    /// Symbols whose pip is a whole unit of price: indices, metals, crypto, oil.
+    Points,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OpenPosition {
+    symbol_id: i64,
+    buy: bool,
+    volume: i64,
+    entry: f64,
+}
+
+impl OpenPosition {
+    fn from_proto(p: &proto::ProtoOaPosition) -> Option<Self> {
+        let t = &p.trade_data;
+        Some(Self { symbol_id: t.symbol_id, buy: t.trade_side() == proto::ProtoOaTradeSide::Buy, volume: t.volume, entry: p.price? })
+    }
+}
+
+/// Latest prices; an event only carries the side that changed.
+#[derive(Debug, Clone, Copy, Default)]
+struct Quote {
+    bid: Option<f64>,
+    ask: Option<f64>,
 }
 
 /// The monitor's connection, for other read-only requests while it is up.
@@ -78,13 +124,20 @@ pub struct Tracker {
     size: HashMap<i64, (f64, AccountSizeSource)>,
     /// Limits per login from the settings (FTMO defaults for other accounts).
     basis: HashMap<i64, Basis>,
+    positions: HashMap<i64, Vec<OpenPosition>>,
+    /// Accounts whose positions may have changed since they were read.
+    positions_due: HashSet<i64>,
+    /// Symbols with live prices, per account.
+    subscribed: HashMap<i64, HashSet<i64>>,
+    quotes: HashMap<(i64, i64), Quote>,
+    symbols: SymbolCatalog,
 }
 
 impl Tracker {
     pub fn new(accounts: impl IntoIterator<Item = (i64, i64)>) -> Self {
         let logins: HashMap<i64, i64> = accounts.into_iter().collect();
         let stale = logins.keys().copied().collect();
-        Self { logins, balances: HashMap::new(), stale, day_start: HashMap::new(), size: HashMap::new(), basis: HashMap::new() }
+        Self { logins, stale, ..Self::default() }
     }
 
     /// Takes the followers' limits and account sizes from the settings; the
@@ -158,6 +211,12 @@ impl Tracker {
             }
             ServerEvent::Execution(e) if e.deal.is_some() && self.logins.contains_key(&e.ctid_trader_account_id) => {
                 self.stale.insert(e.ctid_trader_account_id);
+                self.positions_due.insert(e.ctid_trader_account_id);
+            }
+            ServerEvent::Spot(e) => {
+                let q = self.quotes.entry((e.ctid_trader_account_id, e.symbol_id)).or_default();
+                q.bid = e.bid.map(|v| from_relative_units(v as i64)).or(q.bid);
+                q.ask = e.ask.map(|v| from_relative_units(v as i64)).or(q.ask);
             }
             ServerEvent::ConnectionLost { reason } => return Err(Reconnect(format!("connection lost: {reason}"))),
             ServerEvent::ClientDisconnected(_) => return Err(Reconnect("disconnected by the server".into())),
@@ -177,6 +236,49 @@ impl Tracker {
 
     pub fn mark_all_stale(&mut self) {
         self.stale.extend(self.logins.keys().copied());
+        self.positions_due.extend(self.logins.keys().copied());
+    }
+
+    /// Whether an account's positions must be read again, given how many are open.
+    fn needs_positions(&self, account_id: i64, open: usize) -> bool {
+        let known = self.positions.get(&account_id).map_or(0, Vec::len);
+        known != open || (open > 0 && self.positions_due.contains(&account_id))
+    }
+
+    fn set_positions(&mut self, account_id: i64, positions: Vec<OpenPosition>) {
+        self.positions.insert(account_id, positions);
+        self.positions_due.remove(&account_id);
+    }
+
+    /// The symbols of an account's open positions.
+    fn open_symbols(&self, account_id: i64) -> HashSet<i64> {
+        self.positions.get(&account_id).into_iter().flatten().map(|p| p.symbol_id).collect()
+    }
+
+    /// Symbols without a name, spec or price yet are left out.
+    fn moves(&self, account_id: i64) -> Vec<SymbolMove> {
+        let mut out: Vec<SymbolMove> = self
+            .open_symbols(account_id)
+            .into_iter()
+            .filter_map(|symbol_id| {
+                let symbol = self.symbols.name(account_id, symbol_id)?.to_owned();
+                let spec = self.symbols.spec(account_id, symbol_id)?;
+                let quote = self.quotes.get(&(account_id, symbol_id))?;
+                let (mut sum, mut volume) = (0.0, 0.0);
+                for p in self.positions[&account_id].iter().filter(|p| p.symbol_id == symbol_id) {
+                    // A buy closes at the bid, a sell at the ask.
+                    let distance = if p.buy { quote.bid? - p.entry } else { p.entry - quote.ask? };
+                    sum += distance * p.volume as f64;
+                    volume += p.volume as f64;
+                }
+                let distance = (spec.to_pips(sum / volume) * 10.0).round() / 10.0;
+                let unit = if spec.pip_position == 0 { MoveUnit::Points } else { MoveUnit::Pips };
+                // `+ 0.0` turns -0.0 into 0.0.
+                distance.is_finite().then_some(SymbolMove { symbol, distance: distance + 0.0, unit })
+            })
+            .collect();
+        out.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+        out
     }
 
     pub fn set_balance(&mut self, account_id: i64, balance: f64) {
@@ -193,7 +295,7 @@ impl Tracker {
                 let login = *self.logins.get(id)?;
                 let u = unrealized.get(id).copied().unwrap_or_default();
                 let equity = balance + u.pnl;
-                Some(AccountLive { login, balance, equity, open_positions: u.positions, risk: self.risk(*id, balance, equity) })
+                Some(AccountLive { login, balance, equity, open_positions: u.positions, risk: self.risk(*id, balance, equity), moves: self.moves(*id) })
             })
             .collect();
         out.sort_by_key(|a| a.login);
@@ -280,6 +382,12 @@ async fn poll(data_dir: &Path, conns: &mut [Connection], mut tracker: Tracker, s
             }
         }
         update_basis(conns, &mut tracker).await;
+        for c in conns.iter() {
+            for &id in &c.accounts {
+                // Only the pips are missing if this fails; retried on the next poll.
+                let _ = update_positions(&c.client, id, unrealized[&id].positions, &mut tracker).await;
+            }
+        }
         let live = tracker.live(&unrealized);
         if live != last {
             sink.accounts(&live);
@@ -288,6 +396,39 @@ async fn poll(data_dir: &Path, conns: &mut [Connection], mut tracker: Tracker, s
         ticks = ticks.wrapping_add(1);
         tokio::time::sleep(POLL).await;
     }
+}
+
+/// Re-reads an account's positions after they changed and follows the prices of
+/// exactly the symbols they are in.
+async fn update_positions(client: &Client, id: i64, open: usize, tracker: &mut Tracker) -> copier_core::Result<()> {
+    if tracker.needs_positions(id, open) {
+        let positions = if open == 0 { Vec::new() } else { client.reconcile(id).await?.position.iter().filter_map(OpenPosition::from_proto).collect() };
+        tracker.set_positions(id, positions);
+    }
+    let wanted = tracker.open_symbols(id);
+    let current = tracker.subscribed.get(&id).cloned().unwrap_or_default();
+    if wanted == current {
+        return Ok(());
+    }
+    let added: Vec<i64> = wanted.difference(&current).copied().collect();
+    if !added.is_empty() {
+        if tracker.symbols.name(id, added[0]).is_none() {
+            tracker.symbols.load_names(client, id).await?;
+        }
+        tracker.symbols.ensure_specs(client, id, &added).await?;
+        client.subscribe_spots(id, added.clone()).await?;
+        tracker.subscribed.entry(id).or_default().extend(added);
+    }
+    let removed: Vec<i64> = current.difference(&wanted).copied().collect();
+    if !removed.is_empty() {
+        client.unsubscribe_spots(id, removed.clone()).await?;
+        for symbol_id in removed {
+            tracker.subscribed.entry(id).or_default().remove(&symbol_id);
+            // An old price must not be used when the symbol is traded again.
+            tracker.quotes.remove(&(id, symbol_id));
+        }
+    }
+    Ok(())
 }
 
 /// Reads what the FTMO limits need and isn't known yet: today's starting
@@ -316,7 +457,51 @@ async fn update_basis(conns: &[Connection], tracker: &mut Tracker) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use copier_core::proto;
+    use copier_core::copy::SymbolSpec;
+
+    fn spot(symbol_id: i64, bid: Option<u64>, ask: Option<u64>) -> ServerEvent {
+        ServerEvent::Spot(proto::ProtoOaSpotEvent { ctid_trader_account_id: 10, symbol_id, bid, ask, ..Default::default() })
+    }
+
+    #[test]
+    fn open_positions_show_pips_or_points() {
+        let mut t = Tracker::new([(10, 5_100_001)]);
+        t.set_balance(10, 10_000.0);
+        for (id, name, digits, pip_position) in [(1, "EURUSD", 5, 4), (2, "US100.cash", 2, 0)] {
+            t.symbols.insert_name(10, id, name);
+            t.symbols.insert_spec(10, SymbolSpec { symbol_id: id, digits, pip_position, lot_size: 100, min_volume: 1, max_volume: 1000, step_volume: 1 });
+        }
+        let moves = |t: &Tracker| t.live(&HashMap::new())[0].moves.iter().map(|m| (m.symbol.clone(), m.distance, m.unit)).collect::<Vec<_>>();
+        assert!(!t.needs_positions(10, 0));
+        assert!(t.needs_positions(10, 2));
+        t.set_positions(
+            10,
+            vec![
+                OpenPosition { symbol_id: 1, buy: true, volume: 300, entry: 1.1000 },
+                OpenPosition { symbol_id: 1, buy: true, volume: 100, entry: 1.1020 },
+                OpenPosition { symbol_id: 2, buy: false, volume: 100, entry: 28_060.0 },
+            ],
+        );
+        assert!(!t.needs_positions(10, 3));
+        assert!(moves(&t).is_empty(), "no prices yet");
+
+        // Buys use the bid: (10 × 3 − 10 × 1) / 4 = 5 pips. The sell needs an ask.
+        t.on_event(&spot(1, Some(110_100), Some(110_120))).unwrap();
+        t.on_event(&spot(2, Some(2_807_000_000), None)).unwrap();
+        assert_eq!(moves(&t), vec![("EURUSD".into(), 5.0, MoveUnit::Pips)]);
+        t.on_event(&spot(2, None, Some(2_807_250_000))).unwrap();
+        assert_eq!(moves(&t)[1], ("US100.cash".into(), -12.5, MoveUnit::Points));
+        // A later event with only the ask keeps the known bid.
+        t.on_event(&spot(1, None, Some(110_130))).unwrap();
+        assert_eq!(moves(&t)[0].1, 5.0);
+
+        // A deal (e.g. a partial close) means the positions are read again.
+        let deal = proto::ProtoOaExecutionEvent { ctid_trader_account_id: 10, deal: Some(Default::default()), ..Default::default() };
+        t.on_event(&ServerEvent::Execution(Box::new(deal))).unwrap();
+        assert!(t.needs_positions(10, 3));
+        t.set_positions(10, vec![]);
+        assert!(moves(&t).is_empty() && t.open_symbols(10).is_empty());
+    }
 
     #[test]
     fn tracks_balances_and_equity() {
@@ -330,8 +515,8 @@ mod tests {
         assert_eq!(
             t.live(&pnl),
             vec![
-                AccountLive { login: 5_100_001, balance: 10_000.0, equity: 9_987.5, open_positions: 2, risk: None },
-                AccountLive { login: 5_100_002, balance: 100_000.0, equity: 100_000.0, open_positions: 1, risk: None },
+                AccountLive { login: 5_100_001, balance: 10_000.0, equity: 9_987.5, open_positions: 2, risk: None, moves: vec![] },
+                AccountLive { login: 5_100_002, balance: 100_000.0, equity: 100_000.0, open_positions: 1, risk: None, moves: vec![] },
             ]
         );
     }

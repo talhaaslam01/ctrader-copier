@@ -1,6 +1,6 @@
 import { Badge, Card, Group, Progress, SimpleGrid, Stack, Text, Tooltip } from '@mantine/core';
-import type { AccountLive, AccountSummary, FollowerSettings, RiskStatus, RiskView } from '../api/types';
-import { formatMoney } from '../lib/format';
+import type { SymbolMove, AccountLive, AccountSummary, FollowerSettings, RiskStatus, RiskView } from '../api/types';
+import { formatMoney, formatMove } from '../lib/format';
 
 type Role = 'master' | 'follower' | 'unused';
 
@@ -137,19 +137,14 @@ export function AccountCard({
               <Text fw={600} fz={24} className="tabular" lh={1.25}>
                 {formatMoney(balance, account.currency)}
               </Text>
-              {equity != null && balance != null && <EquityLine equity={equity} balance={balance} open={open} />}
+              {equity != null && balance != null && <EquityLine equity={equity} balance={balance} open={open} moves={live?.moves ?? []} />}
             </Stack>
-            {risk && equity != null && balance != null && (
+            {risk && balance != null && (
               <Stack gap={0} align="flex-end" data-testid={`today-${login}`}>
-                <Text className="eyebrow">Today</Text>
-                <Text fw={600} fz={20} className="tabular" lh={1.3} c={pnlColor(equity - risk.dayStartBalance)}>
-                  {signed(equity - risk.dayStartBalance)}
+                <Text className="eyebrow">Realized today</Text>
+                <Text fw={600} fz={20} className="tabular" lh={1.3} c={pnlColor(balance - risk.dayStartBalance)}>
+                  {signed(balance - risk.dayStartBalance)}
                 </Text>
-                {(Math.abs(equity - balance) >= 0.005 || open > 0) && (
-                  <Text size="xs" c="dimmed" className="tabular">
-                    {signed(balance - risk.dayStartBalance)} closed · {signed(equity - balance)} open
-                  </Text>
-                )}
               </Stack>
             )}
           </Group>
@@ -179,14 +174,28 @@ export function AccountCard({
 }
 
 /** Shown while positions are open (even at exactly 0.00 floating P/L) or when equity differs from the balance. */
-function EquityLine({ equity, balance, open }: { equity: number; balance: number; open: number }) {
+function EquityLine({ equity, balance, open, moves }: { equity: number; balance: number; open: number; moves: SymbolMove[] }) {
   const pnl = equity - balance;
   const flat = Math.abs(pnl) < 0.005;
   if (flat && open === 0) return null;
   return (
-    <Text size="sm" className="tabular" c={flat ? 'dimmed' : pnl > 0 ? 'green' : 'red'} data-testid="equity-line">
-      Equity {formatMoney(equity)} ({pnl > 0 && !flat ? '+' : ''}
-      {formatMoney(flat ? 0 : pnl)})
-    </Text>
+    <>
+      <Text size="sm" className="tabular" c={pnlColor(pnl)} data-testid="equity-line">
+        Equity {formatMoney(equity)} ({pnl > 0 && !flat ? '+' : ''}
+        {formatMoney(flat ? 0 : pnl)})
+      </Text>
+      {open > 0 && moves.length > 0 && (
+        <Group gap={6} data-testid="open-moves">
+          {moves.map((m) => (
+            <Text key={m.symbol} size="xs" className="tabular" c="dimmed">
+              {m.symbol}{' '}
+              <Text span inherit fw={500} c={m.distance === 0 ? 'dimmed' : m.distance > 0 ? 'green' : 'red'}>
+                {formatMove(m)}
+              </Text>
+            </Text>
+          ))}
+        </Group>
+      )}
+    </>
   );
 }

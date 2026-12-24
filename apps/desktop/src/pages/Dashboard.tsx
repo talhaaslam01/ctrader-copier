@@ -115,7 +115,7 @@ export function Dashboard() {
             <Stack gap={0}>
               <Title order={4}>Accounts</Title>
               <Text size="xs" c="dimmed">
-                Live balance, today&apos;s P/L and FTMO loss limits. The day resets at {ftmoResetLocalTime()} your time (midnight in Prague, as FTMO counts it).
+                Live balance, today&apos;s realized P/L and FTMO loss limits. The day resets at {ftmoResetLocalTime()} your time (midnight in Prague, as FTMO counts it).
               </Text>
             </Stack>
             <Button variant="subtle" color="gray" size="xs" leftSection={<IconRefresh size={14} />} onClick={refreshAccounts} loading={accountsLoading} disabled={!overview?.signedIn}>

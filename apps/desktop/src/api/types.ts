@@ -98,6 +98,17 @@ export interface AccountLive {
   openPositions: number;
   /** Today's start and the FTMO limits, once known (every account, master included). */
   risk: RiskStatus | null;
+  /** How far the open positions are in profit, per symbol (once prices are known). */
+  moves: SymbolMove[];
+}
+
+/** Price distance from entry to now, positive in profit. */
+export interface SymbolMove {
+  symbol: string;
+  /** Volume-weighted over the symbol's positions. */
+  distance: number;
+  /** "points" for symbols whose pip is a whole unit of price (indices, metals, crypto). */
+  unit: 'pips' | 'points';
 }
 
 export interface AccountSummary {
