@@ -10,6 +10,7 @@ body {
 
 /* Navigation: quiet active state with a thin accent bar. */
 .nav-link {
+  min-height: 41px; /* the same with and without labels (collapsed sidebar) */
   border-radius: var(--mantine-radius-md);
   color: var(--mantine-color-dimmed);
   font-weight: 500;
@@ -78,6 +79,20 @@ body {
 .title-bar {
   user-select: none;
   cursor: default;
+}
+/* Collapsing: the width follows the page, which AppShell already animates. */
+.nav-bar {
+  overflow: hidden;
+  transition-property: transform, top, height, width;
+}
+.nav-footer {
+  white-space: nowrap;
+}
+.nav-bar[data-collapsed] .mantine-NavLink-body {
+  display: none;
+}
+.nav-bar[data-collapsed] .mantine-NavLink-section {
+  margin: 0;
 }
 /* Back and forward: just dimmed when there is nowhere to go. */
 .nav-arrow[data-disabled] {

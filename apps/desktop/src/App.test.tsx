@@ -187,6 +187,9 @@ describe('App (mock backend)', () => {
     for (const login of [MOCK_LOGINS.master, MOCK_LOGINS.followerA, MOCK_LOGINS.followerB, MOCK_LOGINS.master2, MOCK_LOGINS.followerC]) {
       expect(await screen.findByTestId(`history-account-${login}`)).toBeInTheDocument();
     }
+    expect(screen.getByText('Pips / points')).toBeInTheDocument();
+    expect(screen.getAllByText(/^[+-]?\d+\.\d pips$/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/^[+-]?\d+\.\d points$/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/copy of master #/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/copied to 2 followers/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/not a copy \(opened on this account\)/).length).toBeGreaterThan(0);

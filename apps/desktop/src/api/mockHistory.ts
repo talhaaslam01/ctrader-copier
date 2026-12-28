@@ -1,4 +1,4 @@
-import type { AccountHistory, CopyStats, LatencyPoint, SkipRecord, TradeHistory, TradeHistoryQuery, TradeRow } from './types';
+import type { AccountHistory, CopyStats, LatencyPoint, PriceMove, SkipRecord, TradeHistory, TradeHistoryQuery, TradeRow } from './types';
 
 /** Sample trade history for the demo backend (fictional accounts). */
 export interface SampleHistory {
@@ -11,10 +11,10 @@ export interface SampleHistory {
 }
 
 const HOUR = 3_600_000;
-const SYMBOLS: { symbol: string; price: number; pip: number; pipValue: number }[] = [
-  { symbol: 'EURUSD', price: 1.0853, pip: 0.0001, pipValue: 10 },
-  { symbol: 'XAUUSD', price: 2648.1, pip: 0.1, pipValue: 10 },
-  { symbol: 'US100.cash', price: 21450, pip: 1, pipValue: 1 },
+const SYMBOLS: { symbol: string; price: number; pip: number; pipValue: number; unit: PriceMove['unit'] }[] = [
+  { symbol: 'EURUSD', price: 1.0853, pip: 0.0001, pipValue: 10, unit: 'pips' },
+  { symbol: 'XAUUSD', price: 2648.1, pip: 1, pipValue: 100, unit: 'points' },
+  { symbol: 'US100.cash', price: 21450, pip: 1, pipValue: 1, unit: 'points' },
 ];
 
 /** Deterministic pseudo-random numbers, so screenshots stay the same. */
@@ -48,7 +48,7 @@ export function sampleHistory(master: number, followers: { login: number; multip
     const net = round(movePips * s.pipValue * lots + costs);
     // The last follower's symbol list leaves out US100.cash.
     const copiedTo = followers.filter((_, n) => !(n === followers.length - 1 && s.symbol === 'US100.cash'));
-    trades.push({ login: master, positionId: masterId, symbol: s.symbol, side, lots, openPrice: round(open, 5), closePrice: round(close, 5), closedMs, costs, netPnl: net, copyOf: null, copies: copiedTo.length });
+    trades.push({ login: master, positionId: masterId, symbol: s.symbol, side, lots, openPrice: round(open, 5), closePrice: round(close, 5), closedMs, priceMove: { distance: movePips, unit: s.unit }, costs, netPnl: net, copyOf: null, copies: copiedTo.length });
     followers.forEach((f, n) => {
       if (!copiedTo.includes(f)) {
         skips.push({ id: skips.length + 1, mode: 'live', followerLogin: f.login, masterPositionId: masterId, symbol: s.symbol, reason: `${s.symbol} is not in this follower\u2019s symbol list`, timeMs: closedMs - HOUR });
@@ -67,6 +67,7 @@ export function sampleHistory(master: number, followers: { login: number; multip
         openPrice: round(open + (side === 'Buy' ? 1 : -1) * slippage * s.pip, 5),
         closePrice: round(close, 5),
         closedMs: closedMs + 150,
+        priceMove: { distance: round(fmove, 1), unit: s.unit },
         costs: round(costs * f.multiplier),
         netPnl: round(fmove * s.pipValue * flots + costs * f.multiplier),
         copyOf: masterId,
@@ -76,7 +77,7 @@ export function sampleHistory(master: number, followers: { login: number; multip
     });
   }
   // A manual trade on the first follower: counted in its P/L, not a copy.
-  trades.push({ login: followers[0].login, positionId: 92_000_001, symbol: 'EURUSD', side: 'Sell', lots: 0.5, openPrice: 1.0861, closePrice: 1.0849, closedMs: now - 30 * HOUR, costs: -3.5, netPnl: 56.5, copyOf: null, copies: 0 });
+  trades.push({ login: followers[0].login, positionId: 92_000_001, symbol: 'EURUSD', side: 'Sell', lots: 0.5, openPrice: 1.0861, closePrice: 1.0849, closedMs: now - 30 * HOUR, priceMove: { distance: 12, unit: 'pips' }, costs: -3.5, netPnl: 56.5, copyOf: null, copies: 0 });
   skips.push({ id: skips.length + 1, mode: 'live', followerLogin: followers[followers.length - 1].login, masterPositionId: 63_999_001, symbol: 'EURUSD', reason: 'max open positions (5) reached', timeMs: now - 40 * HOUR });
   skips.push({ id: skips.length + 1, mode: 'dryRun', followerLogin: followers[0].login, masterPositionId: 63_999_002, symbol: 'EURUSD', reason: 'opened while the copier was offline; the price moved 6.4 pips from the master\u2019s entry (limit 3)', timeMs: now - 50 * HOUR });
   return { accounts: [{ login: master, follower: false }, ...followers.map((f) => ({ login: f.login, follower: true }))], trades, skips, copies };

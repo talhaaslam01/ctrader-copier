@@ -1,4 +1,4 @@
-import type { ActivityEntry, CopierStatus, NoticeKind, SymbolMove } from '../api/types';
+import type { ActivityEntry, CopierStatus, NoticeKind, PriceMove } from '../api/types';
 
 /** Activity categories used for badges and filters. */
 export type ActivityKind = 'start' | 'master' | 'dryRun' | 'sent' | 'filled' | 'skipped' | 'adjusted' | 'info' | 'failed' | 'warning' | 'connection';
@@ -82,7 +82,7 @@ export function formatMoney(v: number | null | undefined, currency?: string | nu
 }
 
 /** "+12.3 pips", "-45.0 points" */
-export function formatMove(m: SymbolMove): string {
+export function formatMove(m: PriceMove): string {
   const n = m.distance.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   return `${m.distance > 0 ? '+' : ''}${n} ${m.unit}`;
 }

@@ -1,7 +1,7 @@
-import { ActionIcon, AppShell, Badge, Box, Group, MantineProvider, NavLink, ScrollArea, Stack, Text, useComputedColorScheme } from '@mantine/core';
+import { ActionIcon, AppShell, Badge, Box, Group, MantineProvider, NavLink, ScrollArea, Stack, Text, Tooltip, useComputedColorScheme } from '@mantine/core';
 import { Notifications } from '@mantine/notifications';
-import { IconActivity, IconArrowLeft, IconArrowRight, IconChartCandle, IconHistory, IconLayoutDashboard, IconSettings, IconUsersGroup } from '@tabler/icons-react';
-import { useEffect } from 'react';
+import { IconActivity, IconArrowLeft, IconArrowRight, IconChartCandle, IconDownload, IconHistory, IconLayoutDashboard, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconSettings, IconUsersGroup } from '@tabler/icons-react';
+import { useEffect, useState } from 'react';
 import type { Backend } from './api/backend';
 import { AlertsListener } from './components/AlertsListener';
 import { AppLogo } from './components/AppLogo';
@@ -31,6 +31,30 @@ const PAGES: { id: Page; label: string; icon: typeof IconActivity }[] = [
 ];
 
 const HEADER = 48;
+const SIDEBAR = 236;
+/** Collapsed: icons only, at the same place as in the full sidebar. */
+const SIDEBAR_COLLAPSED = 68;
+const SIDEBAR_KEY = 'copier.sidebar';
+
+/** Whether the sidebar is collapsed; remembered between starts. */
+function useSidebar() {
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem(SIDEBAR_KEY) === 'collapsed';
+    } catch {
+      return false;
+    }
+  });
+  const toggle = () => {
+    setCollapsed(!collapsed);
+    try {
+      window.localStorage.setItem(SIDEBAR_KEY, collapsed ? 'expanded' : 'collapsed');
+    } catch {
+      // storage unavailable: not remembered
+    }
+  };
+  return { collapsed, toggle };
+}
 
 /** Remembers the theme so boot.js can paint its background before the app loads. */
 function BootColors() {
@@ -58,6 +82,10 @@ function Shell() {
   const { page, navigate, back, forward, canGoBack, canGoForward } = usePageHistory('dashboard');
   const { backend, snapshot, goLiveRequest } = useCopier();
   const update = useUpdate();
+  const { collapsed, toggle } = useSidebar();
+  const toggleLabel = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+  const newVersion = update.result?.updateAvailable ? update.result.latest : null;
+  const updateLabel = newVersion && `${update.result?.ready ? 'Restart to update' : update.installing ? 'Updating' : 'Update available'} · v${newVersion.version}`;
   const counts: Partial<Record<Page, number>> = { positions: snapshot.master.length || undefined };
 
   // Shell has rendered: show the window (it starts hidden). Reopened from the
@@ -96,12 +124,15 @@ function Shell() {
 
   return (
     <NavContext.Provider value={navigate}>
-      <AppShell header={{ height: HEADER }} navbar={{ width: 236, breakpoint: 0 }} padding={0}>
+      <AppShell header={{ height: HEADER }} navbar={{ width: collapsed ? SIDEBAR_COLLAPSED : SIDEBAR, breakpoint: 0 }} padding={0}>
         {/* Also the window's title bar: drag to move, double-click to maximize. Above dialogs, so the window can always be moved and closed. */}
         <AppShell.Header className="title-bar" zIndex={400} data-tauri-drag-region="deep">
           <Group h="100%" pl="xs" justify="space-between" wrap="nowrap">
             <Group gap={10} wrap="nowrap">
               <Group gap={2} wrap="nowrap">
+                <ActionIcon variant="subtle" color="gray" aria-label={toggleLabel} title={toggleLabel} aria-expanded={!collapsed} onClick={toggle}>
+                  {collapsed ? <IconLayoutSidebarLeftExpand size={18} stroke={1.7} /> : <IconLayoutSidebarLeftCollapse size={18} stroke={1.7} />}
+                </ActionIcon>
                 <ActionIcon variant="subtle" color="gray" aria-label="Back" title="Back" disabled={!canGoBack} className="nav-arrow" onClick={back}>
                   <IconArrowLeft size={18} stroke={1.7} />
                 </ActionIcon>
@@ -127,39 +158,52 @@ function Shell() {
           </Group>
         </AppShell.Header>
 
-        <AppShell.Navbar p="sm" className="nav-bar">
+        <AppShell.Navbar p="sm" className="nav-bar" data-collapsed={collapsed || undefined}>
           <AppShell.Section grow component={ScrollArea}>
             <Stack gap={2}>
               {PAGES.map((p) => (
-                <NavLink
-                  key={p.id}
-                  label={p.label}
-                  leftSection={<p.icon size={19} stroke={1.7} />}
-                  active={page === p.id}
-                  onClick={() => navigate(p.id)}
-                  variant="subtle"
-                  rightSection={
-                    counts[p.id] ? (
-                      <Text size="xs" c="dimmed" className="tabular">
-                        {counts[p.id]}
-                      </Text>
-                    ) : null
-                  }
-                />
+                <Tooltip key={p.id} label={counts[p.id] ? `${p.label} (${counts[p.id]})` : p.label} position="right" disabled={!collapsed}>
+                  <NavLink
+                    label={p.label}
+                    aria-label={collapsed ? p.label : undefined}
+                    noWrap
+                    leftSection={<p.icon size={19} stroke={1.7} />}
+                    active={page === p.id}
+                    onClick={() => navigate(p.id)}
+                    variant="subtle"
+                    rightSection={
+                      counts[p.id] && !collapsed ? (
+                        <Text size="xs" c="dimmed" className="tabular">
+                          {counts[p.id]}
+                        </Text>
+                      ) : null
+                    }
+                  />
+                </Tooltip>
               ))}
             </Stack>
           </AppShell.Section>
           <AppShell.Section>
-            <Stack gap={4} px="sm" py="xs">
-              {update.result?.updateAvailable && update.result.latest && (
-                <Badge color="brand" variant="light" style={{ cursor: 'pointer' }} onClick={() => navigate('settings')} data-testid="update-badge">
-                  {update.result.ready ? 'Restart to update' : update.installing ? 'Updating' : 'Update available'} · v{update.result.latest.version}
-                </Badge>
-              )}
-              <Text size="xs" c="dimmed">
-                Version {update.current ?? '…'}
-              </Text>
-            </Stack>
+            {collapsed ? (
+              updateLabel && (
+                <Tooltip label={updateLabel} position="right">
+                  <ActionIcon variant="light" size={43} aria-label={updateLabel} onClick={() => navigate('settings')} data-testid="update-badge">
+                    <IconDownload size={19} stroke={1.7} />
+                  </ActionIcon>
+                </Tooltip>
+              )
+            ) : (
+              <Stack gap={4} px="sm" py="xs" className="nav-footer">
+                {updateLabel && (
+                  <Badge color="brand" variant="light" style={{ cursor: 'pointer' }} onClick={() => navigate('settings')} data-testid="update-badge">
+                    {updateLabel}
+                  </Badge>
+                )}
+                <Text size="xs" c="dimmed">
+                  Version {update.current ?? '…'}
+                </Text>
+              </Stack>
+            )}
           </AppShell.Section>
         </AppShell.Navbar>
 

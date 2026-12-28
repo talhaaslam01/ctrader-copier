@@ -102,13 +102,16 @@ export interface AccountLive {
   moves: SymbolMove[];
 }
 
-/** Price distance from entry to now, positive in profit. */
-export interface SymbolMove {
-  symbol: string;
-  /** Volume-weighted over the symbol's positions. */
+/** A price distance, positive in profit. */
+export interface PriceMove {
   distance: number;
   /** "points" for symbols whose pip is a whole unit of price (indices, metals, crypto). */
   unit: 'pips' | 'points';
+}
+
+/** Entry to the current price, volume-weighted over the symbol's positions. */
+export interface SymbolMove extends PriceMove {
+  symbol: string;
 }
 
 export interface AccountSummary {
@@ -264,6 +267,8 @@ export interface TradeRow {
   openPrice: number | null;
   closePrice: number | null;
   closedMs: number;
+  /** Entry to exit, before costs; null if the prices or the symbol are unknown. */
+  priceMove: PriceMove | null;
   /** Commission, swap and fees (usually negative). */
   costs: number;
   netPnl: number;

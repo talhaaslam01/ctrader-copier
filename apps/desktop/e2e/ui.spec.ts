@@ -42,6 +42,11 @@ test('every page renders without errors, in dark and light themes', async ({ pag
   await expect(page.getByTestId('history-account-5100002')).toBeVisible();
   await expect(page.getByTestId('latency-chart')).toBeVisible();
   await shot(page, '03b-history-dark');
+  await page.getByRole('button', { name: 'Collapse sidebar' }).click();
+  await page.mouse.move(600, 20);
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: `${dir}/03d-history-sidebar-collapsed-dark.png` });
+  await page.getByRole('button', { name: 'Expand sidebar' }).click();
   // One follower: its stats and trades only.
   await page.getByRole('combobox', { name: 'Account' }).click();
   await page.getByRole('option', { name: /5100003/ }).click();

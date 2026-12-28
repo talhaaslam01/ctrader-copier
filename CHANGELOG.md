@@ -5,6 +5,9 @@ released once, when it first reaches `main` (see `scripts/bump-version.sh`).
 
 ## [Unreleased]
 
+- The sidebar can be collapsed to icons (button at the top left); the app remembers it.
+- Trade history: each trade shows how far it went in pips or points instead of its costs. Pick one account to see its total costs under Net P/L.
+
 ## [0.6.0] - 2026-12-24
 
 - Account cards show how far open positions are in profit or loss, per symbol: pips for FX, points for indices, metals, crypto and oil (cTrader's own pip for each symbol).

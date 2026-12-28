@@ -8,7 +8,7 @@ import { PageHeader } from '../components/PageHeader';
 import { StatCardsSkeleton, TableSkeleton } from '../components/Skeletons';
 import { StatCard } from '../components/StatCard';
 import { AccountName, useAccountNames } from '../lib/accounts';
-import { formatLots, formatMoney, formatPrice, ftmoResetLocalTime } from '../lib/format';
+import { formatLots, formatMoney, formatMove, formatPrice, ftmoResetLocalTime } from '../lib/format';
 import { setLabel } from '../lib/sets';
 import { useCopier } from '../state/CopierContext';
 
@@ -192,7 +192,7 @@ function TradesTable({ trades, isMaster }: { trades: TradeRow[]; isMaster: (logi
             {th('Account')}
             {th('Trade')}
             {th('Open → close')}
-            {th('Costs')}
+            {th('Pips / points')}
             {th('Net P/L')}
           </Table.Tr>
         </Table.Thead>
@@ -215,7 +215,7 @@ function TradesTable({ trades, isMaster }: { trades: TradeRow[]; isMaster: (logi
               <Cell>
                 {formatPrice(t.openPrice)} → {formatPrice(t.closePrice)}
               </Cell>
-              <Cell c={Math.abs(t.costs) >= 0.005 ? undefined : 'dimmed'}>{formatMoney(t.costs)}</Cell>
+              <Cell c={t.priceMove ? undefined : 'dimmed'}>{t.priceMove ? formatMove(t.priceMove) : '—'}</Cell>
               <Table.Td>
                 <Text size="sm" fw={600} className="tabular" c={pnlColor(t.netPnl)}>
                   {signedMoney(t.netPnl)}

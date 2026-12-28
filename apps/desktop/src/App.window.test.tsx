@@ -78,6 +78,24 @@ describe('window and tray', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it('collapses the sidebar to icons and remembers it', async () => {
+    const { unmount } = render(<App backend={createMockBackend({ autoplay: false })} />);
+    expect(await screen.findByText(/^Version/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+    expect(screen.queryByText(/^Version/)).not.toBeInTheDocument();
+    // Pages and the update notice still work from the icons.
+    await userEvent.click(screen.getByLabelText('History'));
+    expect(await screen.findByText('Trade history')).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('button', { name: /v0\.2\.0/ }));
+    expect(await screen.findByText('Appearance')).toBeInTheDocument();
+    unmount();
+
+    render(<App backend={createMockBackend({ autoplay: false })} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+    expect(await screen.findByText(/^Version/)).toBeInTheDocument();
+    expect(window.localStorage.getItem('copier.sidebar')).toBe('expanded');
+  });
+
   it('goes back and forward through the visited pages', async () => {
     render(<App backend={createMockBackend({ autoplay: false })} />);
     const back = screen.getByRole('button', { name: 'Back' });

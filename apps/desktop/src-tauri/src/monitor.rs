@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use copier_core::api::{Unrealized, money};
-use copier_core::copy::from_relative_units;
+use copier_core::copy::{PriceMove, from_relative_units};
 use copier_core::engine::catalog::SymbolCatalog;
 use copier_core::engine::risk::{self, AccountSizeSource, RiskLimits, RiskStatus};
 use copier_core::engine::settings::{CopierSettings, FollowerSettings};
@@ -53,17 +53,9 @@ pub struct AccountLive {
 #[serde(rename_all = "camelCase")]
 pub struct SymbolMove {
     pub symbol: String,
-    /// Volume-weighted over the symbol's positions, to one decimal.
-    pub distance: f64,
-    pub unit: MoveUnit,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum MoveUnit {
-    Pips,
-    /// Symbols whose pip is a whole unit of price: indices, metals, crypto, oil.
-    Points,
+    /// Volume-weighted over the symbol's positions.
+    #[serde(flatten)]
+    pub price_move: PriceMove,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -271,10 +263,7 @@ impl Tracker {
                     sum += distance * p.volume as f64;
                     volume += p.volume as f64;
                 }
-                let distance = (spec.to_pips(sum / volume) * 10.0).round() / 10.0;
-                let unit = if spec.pip_position == 0 { MoveUnit::Points } else { MoveUnit::Pips };
-                // `+ 0.0` turns -0.0 into 0.0.
-                distance.is_finite().then_some(SymbolMove { symbol, distance: distance + 0.0, unit })
+                Some(SymbolMove { symbol, price_move: spec.price_move(sum / volume)? })
             })
             .collect();
         out.sort_by(|a, b| a.symbol.cmp(&b.symbol));
@@ -457,7 +446,7 @@ async fn update_basis(conns: &[Connection], tracker: &mut Tracker) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use copier_core::copy::SymbolSpec;
+    use copier_core::copy::{MoveUnit, SymbolSpec};
 
     fn spot(symbol_id: i64, bid: Option<u64>, ask: Option<u64>) -> ServerEvent {
         ServerEvent::Spot(proto::ProtoOaSpotEvent { ctid_trader_account_id: 10, symbol_id, bid, ask, ..Default::default() })
@@ -471,7 +460,7 @@ mod tests {
             t.symbols.insert_name(10, id, name);
             t.symbols.insert_spec(10, SymbolSpec { symbol_id: id, digits, pip_position, lot_size: 100, min_volume: 1, max_volume: 1000, step_volume: 1 });
         }
-        let moves = |t: &Tracker| t.live(&HashMap::new())[0].moves.iter().map(|m| (m.symbol.clone(), m.distance, m.unit)).collect::<Vec<_>>();
+        let moves = |t: &Tracker| t.live(&HashMap::new())[0].moves.iter().map(|m| (m.symbol.clone(), m.price_move.distance, m.price_move.unit)).collect::<Vec<_>>();
         assert!(!t.needs_positions(10, 0));
         assert!(t.needs_positions(10, 2));
         t.set_positions(

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::api::money;
-use crate::copy::Side;
+use crate::copy::{PriceMove, Side, SymbolSpec};
 use crate::history::{CopyRecord, SkipRecord};
 use crate::proto;
 
@@ -64,6 +64,15 @@ impl ClosedTrade {
             copy_of: None,
         })
     }
+
+    /// Distance from entry to exit, positive in profit (before costs).
+    pub fn price_move(&self, spec: &SymbolSpec) -> Option<PriceMove> {
+        let up = self.close_price? - self.open_price?;
+        spec.price_move(match self.side {
+            Side::Buy => up,
+            Side::Sell => -up,
+        })
+    }
 }
 
 /// The closed trades in an account's deal list. A copy is recognised by the
@@ -114,6 +123,8 @@ pub struct TradeRow {
     pub open_price: Option<f64>,
     pub close_price: Option<f64>,
     pub closed_ms: i64,
+    /// Entry to exit in pips or points; `None` without prices or symbol spec.
+    pub price_move: Option<PriceMove>,
     pub costs: f64,
     pub net_pnl: f64,
     /// For a follower trade: the master position it copied.
@@ -175,8 +186,8 @@ pub struct TradeHistory {
 pub struct AccountTrades {
     pub login: i64,
     pub is_follower: bool,
-    /// Closed trades with symbol names and lots resolved.
-    pub trades: Vec<(ClosedTrade, String, f64)>,
+    /// Closed trades with their symbol's name and spec (if known).
+    pub trades: Vec<(ClosedTrade, String, Option<SymbolSpec>)>,
 }
 
 /// Joins the accounts' closed trades with the copier's records.
@@ -201,7 +212,7 @@ pub fn build(since_ms: i64, accounts: Vec<AccountTrades>, copies: &[CopyRecord],
     let mut rows = Vec::new();
     for a in accounts {
         let mut s = AccountHistory { login: a.login, ..Default::default() };
-        for (t, symbol, lots) in a.trades {
+        for (t, symbol, spec) in a.trades {
             s.trades += 1;
             s.net_pnl += t.net;
             s.costs += t.costs;
@@ -215,10 +226,11 @@ pub fn build(since_ms: i64, accounts: Vec<AccountTrades>, copies: &[CopyRecord],
                 position_id: t.position_id,
                 symbol,
                 side: t.side,
-                lots,
+                lots: spec.as_ref().map_or(0.0, |s| s.volume_to_lots(t.volume)),
                 open_price: t.open_price,
                 close_price: t.close_price,
                 closed_ms: t.closed_ms,
+                price_move: spec.as_ref().and_then(|s| t.price_move(s)),
                 costs: t.costs,
                 net_pnl: t.net,
                 copy_of: if a.is_follower { link(a.login, &t) } else { None },
@@ -269,6 +281,7 @@ fn round2(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::copy::MoveUnit;
     use crate::engine::Mode;
 
     const MASTER: i64 = 5_100_001;
@@ -295,6 +308,10 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    fn us100() -> SymbolSpec {
+        SymbolSpec { symbol_id: 335, digits: 2, pip_position: 0, lot_size: 100, min_volume: 1, max_volume: 100_000, step_volume: 1 }
     }
 
     fn copy(position: i64, master: i64, slippage: Option<f64>, latency: Option<i64>) -> CopyRecord {
@@ -331,6 +348,17 @@ mod tests {
     }
 
     #[test]
+    fn price_moves_are_positive_in_profit() {
+        // Sold at 27,456.63, bought back at 27,418.88.
+        let sell = ClosedTrade::from_deal(10, &closing(900, Side::Buy, 2_500, 94_375, -350, 1_000)).unwrap();
+        assert_eq!(sell.price_move(&us100()), Some(PriceMove { distance: 37.8, unit: MoveUnit::Points }));
+        let eurusd = SymbolSpec { digits: 5, pip_position: 4, ..us100() };
+        let buy = ClosedTrade { side: Side::Buy, open_price: Some(1.1), close_price: Some(1.09877), ..sell.clone() };
+        assert_eq!(buy.price_move(&eurusd), Some(PriceMove { distance: -12.3, unit: MoveUnit::Pips }));
+        assert_eq!(ClosedTrade { open_price: None, ..sell }.price_move(&us100()), None);
+    }
+
+    #[test]
     fn copies_are_recognised_by_the_label_of_their_opening_deal() {
         let open = proto::ProtoOaDeal { position_id: 900, trade_side: Side::Sell.to_proto(), label: Some("cpy:100".into()), ..Default::default() };
         let manual_open = proto::ProtoOaDeal { position_id: 950, trade_side: Side::Sell.to_proto(), ..Default::default() };
@@ -343,16 +371,16 @@ mod tests {
     fn report_uses_the_brokers_figures_and_links_copies() {
         let t = |pos, net_cents, time| ClosedTrade::from_deal(1, &closing(pos, Side::Buy, 2_500, net_cents, 0, time)).unwrap();
         let accounts = vec![
-            AccountTrades { login: MASTER, is_follower: false, trades: vec![(t(100, 1_000, 10), "US100.cash".into(), 0.25)] },
+            AccountTrades { login: MASTER, is_follower: false, trades: vec![(t(100, 1_000, 10), "US100.cash".into(), Some(us100()))] },
             AccountTrades {
                 login: FOLLOWER,
                 is_follower: true,
                 trades: vec![
-                    (t(900, 100_375, 20), "US100.cash".into(), 25.0),
+                    (t(900, 100_375, 20), "US100.cash".into(), Some(us100())),
                     // Closed while the copier was off: still counted, from cTrader.
-                    (t(901, 3_938, 30), "US100.cash".into(), 12.5),
+                    (t(901, 3_938, 30), "US100.cash".into(), Some(us100())),
                     // A manual trade on the follower: counted, not a copy.
-                    (t(950, -50_813, 40), "US100.cash".into(), 12.5),
+                    (t(950, -50_813, 40), "US100.cash".into(), None),
                 ],
             },
         ];
@@ -369,6 +397,8 @@ mod tests {
 
         assert_eq!(h.trades.iter().map(|r| r.position_id).collect::<Vec<_>>(), vec![950, 901, 900, 100], "newest first");
         assert_eq!(h.trades[0].copy_of, None);
+        assert_eq!((h.trades[0].lots, h.trades[0].price_move), (0.0, None), "symbol spec unknown");
+        assert_eq!((h.trades[1].lots, h.trades[1].price_move.map(|m| m.distance)), (25.0, Some(37.8)));
         assert_eq!(h.trades[1].copy_of, Some(101));
         assert_eq!(h.trades[3].copies, 1, "master #100 was copied once (follower #900)");
         assert_eq!(h.latency.iter().map(|p| p.latency_ms).collect::<Vec<_>>(), vec![180, 420]);

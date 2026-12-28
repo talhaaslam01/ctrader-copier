@@ -70,6 +70,24 @@ pub enum SlTpMode {
     Relative,
 }
 
+/// What a [`PriceMove`] is counted in: cTrader's own pip, named as traders do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MoveUnit {
+    Pips,
+    /// Symbols whose pip is a whole unit of price: indices, metals, crypto, oil.
+    Points,
+}
+
+/// A price distance as shown in the app, positive in profit.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PriceMove {
+    /// To one decimal.
+    pub distance: f64,
+    pub unit: MoveUnit,
+}
+
 /// The parts of a symbol's spec the copier needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolSpec {
@@ -116,6 +134,14 @@ impl SymbolSpec {
     /// Price distance expressed in pips.
     pub fn to_pips(&self, distance: f64) -> f64 {
         distance / self.pip_size()
+    }
+
+    /// A price distance in pips or points; `None` if it isn't a number.
+    pub fn price_move(&self, distance: f64) -> Option<PriceMove> {
+        let distance = (self.to_pips(distance) * 10.0).round() / 10.0;
+        let unit = if self.pip_position == 0 { MoveUnit::Points } else { MoveUnit::Pips };
+        // `+ 0.0` turns -0.0 into 0.0.
+        distance.is_finite().then_some(PriceMove { distance: distance + 0.0, unit })
     }
 
     pub fn volume_to_lots(&self, volume: i64) -> f64 {

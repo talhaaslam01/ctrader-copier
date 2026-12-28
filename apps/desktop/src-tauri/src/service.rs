@@ -503,8 +503,8 @@ impl CopierService {
         Err("still connecting to cTrader; try again in a moment".into())
     }
 
-    /// Symbol names and lots for closed trades (looked up once per symbol).
-    async fn resolve_symbols(&self, client: &Client, account_id: i64, trades: Vec<ClosedTrade>) -> Vec<(ClosedTrade, String, f64)> {
+    /// Symbol names and specs for closed trades (looked up once per symbol).
+    async fn resolve_symbols(&self, client: &Client, account_id: i64, trades: Vec<ClosedTrade>) -> Vec<(ClosedTrade, String, Option<SymbolSpec>)> {
         let missing: Vec<i64> = {
             let cache = self.symbols.lock().unwrap();
             let mut ids: Vec<i64> = trades.iter().map(|t| t.symbol_id).filter(|s| !cache.contains_key(&(account_id, *s))).collect();
@@ -534,8 +534,7 @@ impl CopierService {
             .into_iter()
             .map(|t| {
                 let (name, spec) = cache.get(&(account_id, t.symbol_id)).cloned().unwrap_or_else(|| (format!("symbol #{}", t.symbol_id), None));
-                let lots = spec.as_ref().map_or(0.0, |s| s.volume_to_lots(t.volume));
-                (t, name, lots)
+                (t, name, spec)
             })
             .collect()
     }
