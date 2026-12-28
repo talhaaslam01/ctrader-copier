@@ -5,6 +5,8 @@ released once, when it first reaches `main` (see `scripts/bump-version.sh`).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-28
+
 - The sidebar can be collapsed to icons (button at the top left); the app remembers it.
 - Trade history: each trade shows how far it went in pips or points instead of its costs. Pick one account to see its total costs under Net P/L.
 
