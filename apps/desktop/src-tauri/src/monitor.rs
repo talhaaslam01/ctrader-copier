@@ -145,9 +145,10 @@ impl Tracker {
             .collect();
     }
 
-    /// Accounts without a start-of-day balance for `day_ms` yet.
+    /// Funded accounts without a start-of-day balance for `day_ms` yet (an
+    /// empty one is read once its first deposit arrives).
     pub fn needs_day_start(&self, day_ms: i64) -> Vec<i64> {
-        let mut ids: Vec<i64> = self.balances.keys().copied().filter(|id| self.day_start.get(id).is_none_or(|(d, _)| *d != day_ms)).collect();
+        let mut ids: Vec<i64> = self.funded().filter(|id| self.day_start.get(id).is_none_or(|(d, _)| *d != day_ms)).collect();
         ids.sort_unstable();
         ids
     }
@@ -156,12 +157,14 @@ impl Tracker {
         self.day_start.insert(account_id, (day_ms, balance));
     }
 
+    fn funded(&self) -> impl Iterator<Item = i64> + '_ {
+        self.balances.iter().filter(|(_, b)| **b > 0.0).map(|(id, _)| *id)
+    }
+
     /// Accounts whose size must still be looked up on cTrader.
     pub fn needs_size(&self) -> Vec<i64> {
         let mut ids: Vec<i64> = self
-            .balances
-            .keys()
-            .copied()
+            .funded()
             .filter(|id| !self.size.contains_key(id) && self.override_for(*id).is_none())
             .collect();
         ids.sort_unstable();
@@ -545,6 +548,15 @@ mod tests {
         t.set_settings(Some(&CopierSettings::single(5_100_001, vec![sized])));
         let f = t.live(&HashMap::new())[1].risk.clone().unwrap();
         assert_eq!((f.account_size, f.account_size_source, f.max_floor), (200_000.0, AccountSizeSource::Settings, Some(180_000.0)));
+    }
+
+    #[test]
+    fn an_empty_account_is_read_once_it_is_funded() {
+        let mut t = Tracker::new([(10, 5_100_001)]);
+        t.set_balance(10, 0.0);
+        assert!(t.needs_day_start(1_000).is_empty() && t.needs_size().is_empty());
+        t.set_balance(10, 10_000.0);
+        assert_eq!((t.needs_day_start(1_000), t.needs_size()), (vec![10], vec![10]));
     }
 
     #[test]

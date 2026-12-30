@@ -142,9 +142,10 @@ impl Client {
         Ok(Unrealized { pnl: money(total, Some(res.money_digits)), positions: res.position_unrealized_pn_l.len() })
     }
 
-    /// Balance at `since_ms`, worked out from the first position closed after
-    /// it (balance after that close minus its P/L). `current_balance` if
-    /// nothing was closed since.
+    /// Balance at `since_ms`, worked out from the first balance change after
+    /// it (balance after that change minus its amount). `current_balance` if
+    /// nothing changed since. For an account first funded after `since_ms`,
+    /// the balance it was funded with.
     pub async fn balance_since(&self, account_id: i64, since_ms: i64, current_balance: f64) -> Result<f64> {
         let now = crate::auth::unix_now() * 1000 + 60_000;
         let res: proto::ProtoOaDealListRes = self
@@ -158,7 +159,7 @@ impl Client {
             .await?;
         let cash = self.cash_flows(account_id, since_ms, now).await?;
         let events: Vec<BalanceChange> = res.deal.iter().filter_map(BalanceChange::from_deal).chain(cash.iter().map(BalanceChange::from_cash_flow)).collect();
-        Ok(balance_before_first(&events).unwrap_or(current_balance))
+        Ok(starting_balance(&events).unwrap_or(current_balance))
     }
 
     /// All deals executed in `[from_ms, to_ms]`, newest first; pages through
@@ -211,7 +212,7 @@ impl Client {
         let Some(registered) = t.registration_timestamp else { return Ok(None) };
         let first_week = self.cash_flows(account_id, registered - 60_000, registered + 7 * 24 * 3_600_000).await?;
         let events: Vec<BalanceChange> = first_week.iter().map(BalanceChange::from_cash_flow).collect();
-        Ok(first(&events).map(|e| e.balance_after))
+        Ok(in_order(&events).first().map(|e| e.balance_after))
     }
 
     /// Open positions and pending orders.
@@ -288,7 +289,6 @@ impl Client {
     }
 }
 
-/// Balance just before the earliest closing deal in `deals`.
 /// One change of an account's balance: a closing deal or a cash operation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct BalanceChange {
@@ -297,6 +297,8 @@ struct BalanceChange {
     time_ms: i64,
     balance_after: f64,
     delta: f64,
+    /// A deposit, withdrawal or similar, not a closed position.
+    cash: bool,
 }
 
 impl BalanceChange {
@@ -304,7 +306,7 @@ impl BalanceChange {
     fn from_deal(d: &proto::ProtoOaDeal) -> Option<Self> {
         let c = d.close_position_detail.as_ref()?;
         let delta = c.gross_profit + c.swap + c.commission + c.pnl_conversion_fee.unwrap_or(0);
-        Some(Self { version: c.balance_version, time_ms: d.execution_timestamp, balance_after: money(c.balance, c.money_digits), delta: money(delta, c.money_digits) })
+        Some(Self { version: c.balance_version, time_ms: d.execution_timestamp, balance_after: money(c.balance, c.money_digits), delta: money(delta, c.money_digits), cash: false })
     }
 
     /// Withdrawal-type operations lower the balance, the others raise it.
@@ -316,23 +318,34 @@ impl BalanceChange {
             time_ms: c.change_balance_timestamp,
             balance_after: money(c.balance, c.money_digits),
             delta: if withdrawal { -amount } else { amount },
+            cash: true,
         }
     }
 }
 
-/// The earliest change: by balance version when every change has one (exact,
-/// also within one millisecond), else by time.
-fn first(events: &[BalanceChange]) -> Option<&BalanceChange> {
+/// Oldest first: by balance version when every change has one (exact, also
+/// within one millisecond), else by time.
+fn in_order(events: &[BalanceChange]) -> Vec<BalanceChange> {
+    let mut sorted = events.to_vec();
     if events.iter().all(|e| e.version.is_some()) {
-        events.iter().min_by_key(|e| e.version)
+        sorted.sort_by_key(|e| e.version);
     } else {
-        events.iter().min_by_key(|e| e.time_ms)
+        sorted.sort_by_key(|e| e.time_ms);
     }
+    sorted
 }
 
-/// The balance just before the first of `events`.
-fn balance_before_first(events: &[BalanceChange]) -> Option<f64> {
-    first(events).map(|e| e.balance_after - e.delta)
+/// The balance just before the first of `events`. An account that was empty
+/// then was only funded now: it starts with what was paid in before its first
+/// closed position, so the deposit is neither profit nor lowers the loss limit.
+fn starting_balance(events: &[BalanceChange]) -> Option<f64> {
+    let events = in_order(events);
+    let first = events.first()?;
+    let before = first.balance_after - first.delta;
+    if before.abs() >= 0.005 {
+        return Some(before);
+    }
+    Some(events.iter().take_while(|e| e.cash).last().map_or(before, |e| e.balance_after))
 }
 
 #[cfg(test)]
@@ -375,8 +388,8 @@ mod tests {
         let opening = proto::ProtoOaDeal { execution_timestamp: 1, ..Default::default() };
         // Earliest close: balance after 1,015.00 = before + 20.00 profit - 5.00 commission → 1,000.00 before.
         let deals = vec![deal(30, None, 99_000, -1_500, 0), opening, deal(20, None, 101_500, 2_000, -500)];
-        assert_eq!(balance_before_first(&changes(&deals, &[])), Some(1_000.0));
-        assert_eq!(balance_before_first(&[]), None, "nothing changed today: the caller keeps the current balance");
+        assert_eq!(starting_balance(&changes(&deals, &[])), Some(1_000.0));
+        assert_eq!(starting_balance(&[]), None, "nothing changed today: the caller keeps the current balance");
     }
 
     #[test]
@@ -385,20 +398,34 @@ mod tests {
         // A withdrawal of 500.00 came first (balance 9,500.00 after), then a close of +20.00.
         let w = cash(50, Some(7), Op::BalanceWithdraw, 950_000, 50_000);
         let d = deal(50, Some(8), 952_000, 2_000, 0);
-        assert_eq!(balance_before_first(&changes(std::slice::from_ref(&d), std::slice::from_ref(&w))), Some(10_000.0));
+        assert_eq!(starting_balance(&changes(std::slice::from_ref(&d), std::slice::from_ref(&w))), Some(10_000.0));
         // Some servers send the withdrawal amount negative: same result.
         let w_neg = proto::ProtoOaDepositWithdraw { delta: -50_000, ..w };
-        assert_eq!(balance_before_first(&changes(&[d], &[w_neg])), Some(10_000.0));
+        assert_eq!(starting_balance(&changes(&[d], &[w_neg])), Some(10_000.0));
         // A deposit adds to the balance.
-        let dep = cash(10, Some(3), Op::BalanceDeposit, 10_000_000, 10_000_000);
-        assert_eq!(balance_before_first(&changes(&[], &[dep])), Some(0.0));
+        let dep = cash(10, Some(3), Op::BalanceDeposit, 10_050_000, 50_000);
+        assert_eq!(starting_balance(&changes(&[], &[dep])), Some(100_000.0));
+    }
+
+    #[test]
+    fn a_new_account_starts_the_day_with_its_deposit() {
+        use proto::ProtoOaChangeBalanceType as Op;
+        // Opened today with 10,000.00, then a close of +6.13.
+        let dep = cash(10, Some(1), Op::BalanceDeposit, 1_000_000, 1_000_000);
+        let win = deal(20, Some(2), 1_000_613, 613, 0);
+        assert_eq!(starting_balance(&changes(&[], std::slice::from_ref(&dep))), Some(10_000.0));
+        assert_eq!(starting_balance(&changes(std::slice::from_ref(&win), std::slice::from_ref(&dep))), Some(10_000.0));
+        // Funded in two parts before the first trade.
+        let more = cash(15, Some(2), Op::BalanceDeposit, 1_500_000, 500_000);
+        let later = deal(20, Some(3), 1_500_613, 613, 0);
+        assert_eq!(starting_balance(&changes(&[later], &[more, dep])), Some(15_000.0));
     }
 
     #[test]
     fn initial_balance_is_the_balance_after_the_first_deposit() {
         use proto::ProtoOaChangeBalanceType as Op;
         let first_week = changes(&[], &[cash(2_000, Some(2), Op::BalanceDeposit, 10_050_000, 50_000), cash(1_000, Some(1), Op::BalanceDeposit, 10_000_000, 10_000_000)]);
-        assert_eq!(first(&first_week).map(|e| e.balance_after), Some(100_000.0));
+        assert_eq!(in_order(&first_week).first().map(|e| e.balance_after), Some(100_000.0));
     }
 
     #[test]

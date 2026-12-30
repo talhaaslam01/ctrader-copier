@@ -5,6 +5,8 @@ released once, when it first reaches `main` (see `scripts/bump-version.sh`).
 
 ## [Unreleased]
 
+- Accounts opened today: the first deposit no longer counts as "Realized today", and the daily loss limit is measured from it instead of from zero (the daily loss guard could not trip on an account's first day).
+
 ## [0.7.0] - 2026-12-28
 
 - The sidebar can be collapsed to icons (button at the top left); the app remembers it.

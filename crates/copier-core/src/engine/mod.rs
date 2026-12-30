@@ -460,7 +460,7 @@ impl Engine {
                 let balance = crate::api::money(t.balance, t.money_digits);
                 let equity = balance + client.unrealized_pnl(f.account_id).await?;
                 let day_start_balance = match self.risk_base.get(&f.account_id) {
-                    Some(b) if b.day_start_ms == day_start_ms => b.day_start_balance,
+                    Some(b) if b.day_start_ms == day_start_ms && b.day_start_balance > 0.0 => b.day_start_balance,
                     _ => client.balance_since(f.account_id, day_start_ms, balance).await?,
                 };
                 // Looked up once per run; FTMO's limits never move with the current balance.
